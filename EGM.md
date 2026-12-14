@@ -6,12 +6,14 @@
 ## Local Interface & Invariants
 
 ### Interface
-- Plugin identity: `t2pr`; skills are invoked as `/t2pr:<skill>` [`.claude-plugin/plugin.json:name`, `README.md:Skills`].
+- Plugin identity: `t2pr` [`.claude-plugin/plugin.json:name`].
+- Claude uses the skills automatically when relevant, based on each skill's `description`. They can also be invoked as `/t2pr:<skill>` [`README.md:Skills`, `skills/<name>/SKILL.md:description`].
 - External tool servers, all of type `http`: `slack`, `linear`, `asana`, `atlassian`, `notion`, `github`, `pagerduty`, `datadog` [`.mcp.json:mcpServers`].
+- The `datadog` URL uses an `/api/unstable/` path [`.mcp.json:mcpServers.datadog.url`].
 - Tool placeholders: `~~chat`, `~~source control`, `~~project tracker`, `~~knowledge base`, `~~monitoring`, `~~incident management`, `~~CI/CD` [`CONNECTORS.md:Connectors for this plugin`].
 
 ### Invariants
-- Skills name tools by `~~category`, not by product. Any server in the category works [`CONNECTORS.md:How tool references work`].
+- Connector sections refer to tools by `~~category`, and any server in the category works [`CONNECTORS.md:How tool references work`]. Some skill text still names products: PagerDuty/Opsgenie [`skills/incident-response/SKILL.md:If Connectors Available`] and Slack [`skills/standup/SKILL.md:Tips`].
 - No server is preconfigured for `~~CI/CD` [`CONNECTORS.md:Connectors for this plugin`].
 
 ### Side Effects
@@ -38,20 +40,23 @@ Inputs come from the `argument-hint` field in each skill's front matter.
 - `code-review` asks what to review when no file or URL is given [`skills/code-review/SKILL.md:Usage`].
 - `incident-response` asks for the incident phase when no mode is given [`skills/incident-response/SKILL.md:Modes`].
 - Postmortems are blameless, and status updates contain no speculation [`skills/incident-response/SKILL.md:Tips`].
+- Incident response times by severity: SEV1 immediate and all-hands, SEV2 within 15 minutes, SEV3 within 1 hour, SEV4 next business day [`skills/incident-response/SKILL.md:Severity Classification`].
+- Status updates state what is happening, who is affected, what is being done and when the next update is [`skills/incident-response/SKILL.md:Communication Guidance`].
 - `tech-debt` ranks items by `(Impact + Risk) x (6 - Effort)`, each scored 1 to 5 [`skills/tech-debt/SKILL.md:Prioritization Framework`].
 
 ## Global Side Effects
-These actions apply only when the matching tool is connected. The cited sections do not say to ask the user before writing.
+These actions apply only when the matching tool is connected. The cited sections do not say to ask the user before reading or writing.
 
-| Skill | Writes to external tools | Source |
-|---|---|---|
-| `architecture` | Creates implementation tasks and links tickets | [`skills/architecture/SKILL.md:If Connectors Available`] |
-| `code-review` | Links findings to tickets | [`skills/code-review/SKILL.md:If Connectors Available`] |
-| `debug` | Creates a ticket for the fix | [`skills/debug/SKILL.md:If Connectors Available`] |
-| `deploy-checklist` | Sets up a post-deploy metric watch | [`skills/deploy-checklist/SKILL.md:If Connectors Available`] |
-| `incident-response` | Creates or updates incidents, pages on-call responders, posts status updates, creates a war room channel | [`skills/incident-response/SKILL.md:If Connectors Available`] |
+| Skill | Reads from external tools | Writes to external tools | Source |
+|---|---|---|---|
+| `architecture` | Prior ADRs, design docs, technical context | Creates implementation tasks and links tickets | [`skills/architecture/SKILL.md:If Connectors Available`] |
+| `code-review` | PR diff, CI status, test results, ticket requirements, coding standards | Links findings to tickets | [`skills/code-review/SKILL.md:If Connectors Available`] |
+| `debug` | Logs, error rates, metrics, deploys, config changes, commits, PRs, bug reports | Creates a ticket for the fix | [`skills/debug/SKILL.md:If Connectors Available`] |
+| `deploy-checklist` | Release diff, PR approvals, build and test status, metric baselines | Sets up a post-deploy metric watch | [`skills/deploy-checklist/SKILL.md:If Connectors Available`] |
+| `incident-response` | Alert details and metrics | Creates or updates incidents, pages on-call responders, posts status updates, creates a war room channel | [`skills/incident-response/SKILL.md:If Connectors Available`] |
+| `standup` | Commits, PRs, ticket changes, sprint items, chat discussions | None listed | [`skills/standup/SKILL.md:If Connectors Available`] |
 
-The other skills list no external writes.
+The other skills list no external reads or writes.
 
 ## System Verification
 No test manifest or automated tests were found. To check the plugin manifest (not run while writing this file):
