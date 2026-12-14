@@ -1,5 +1,7 @@
 # Connectors
 
+The `start` skill does not use these connectors. It calls Jira Cloud and the git host directly, through its own scripts, `git` and `gh`, and its hook blocks every connector tool while it is active. See [docs/start-setup.md](docs/start-setup.md).
+
 ## How tool references work
 
 Plugin files use `~~category` as a placeholder for whatever tool the user connects in that category. For example, `~~source control` might mean GitHub, GitLab, or any other VCS with an MCP server.

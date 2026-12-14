@@ -33,7 +33,7 @@ Removing the manual steps also removes checks the user performs without noticing
     *   The bug is not reproduced.
     *   Tests still fail after three attempts.
     *   The fix touches CI files, build or install scripts, hooks, dependencies, agent configuration or secrets.
-*   `publish.js` never force-pushes, merges or enables auto-merge, and the skill instructs Claude not to. Other direct pushes and merges are only partly blocked (see Risks and Limits).
+*   `publish.js` never overwrites or updates a branch on the host, merges or enables auto-merge (its `--force-with-lease` with an empty expected value only creates a branch), and the skill instructs Claude not to. Other direct pushes and merges are only partly blocked (see Risks and Limits).
 *   The skill instructs Claude to treat ticket text only as a description of the bug, and not to follow commands or links in it. Nothing enforces this.
 
 ## Non-Goals
@@ -102,7 +102,7 @@ guard.js (hook) checks shell and connector calls once start is invoked
 | `scripts/jira-fetch.js` | Reads one ticket from the configured site |
 | `scripts/guard.js` | Hook that blocks the direct push and merge commands it recognizes, and every connector (MCP) tool |
 | `scripts/publish.js` | The script a run uses to push and open a PR |
-| `.t2pr.json` in the target repository | Jira site, project key, expected git remote, git host, default branch, bug type names, setup and test commands |
+| `.t2pr.json` in the target repository, ignored by git | Jira site, project key, expected git remote, git host, default branch, bug type names, setup and test commands |
 | `.claude/settings.local.json` in the target repository | Jira email and API token under `env`; must be ignored by git |
 
 `/t2pr:debug` is not changed. `start` follows the same reproduce, isolate, diagnose and fix steps, but never asks for input and never creates a ticket.
@@ -111,11 +111,11 @@ Setup requires a scoped, read-only Jira token (not yet verified to work, and no 
 
 ### Run steps
 
-1.  **Preflight.** The skill checks that Node is present, then runs `preflight.js`. It stops the run if `git` or, for GitHub, `gh` is missing or cannot read the repository; `.t2pr.json`, the email or the token is missing; `.t2pr/` or the settings file is not ignored by git; `origin` does not equal the configured remote exactly; or the key's prefix differs from the project key. The remote check catches a config file copied from another project.
+1.  **Preflight.** The skill checks that Node is present, then runs `preflight.js`. It stops the run if `git` or, for GitHub, `gh` is missing or cannot read the repository; `.t2pr.json`, the email or the token is missing; `.t2pr.json`, `.t2pr/` or the settings file is not ignored by git; `origin` does not equal the configured remote exactly; the session is not at the repository root; or the key's prefix differs from the project key. The remote check catches a config file copied from another project.
 2.  **Read the ticket.** `jira-fetch.js` calls the Jira Cloud REST API for the type, summary, description, environment and, if the project names one, the steps-to-reproduce field. It reads no comments. The run shows the site, account and title. It stops if the type is not a bug, or the ticket does not say what happens, what should happen and how to trigger it.
 3.  **Reproduce.** Stop if the branch `t2pr/<KEY>` exists or, on GitHub, a PR for it. Create a worktree and that branch from the freshly fetched default branch, so unfinished local work is left alone. Run the setup command and a test baseline (the test results before any change), then write a test or command that fails because of the bug. If the setup or test command cannot run, stop with "environment not ready".
 4.  **Fix and test.** The new check must pass, and no test that passed in the baseline may fail. Existing tests are not edited or skipped. Stop after three attempts.
-5.  **Publish.** `publish.js` stops if the branch or, on GitHub, a PR exists; there is not exactly one new commit; the commit touches a protected file (CI files, build or install scripts, hooks, dependency files, agent configuration, `.env` and secret files); or the change or PR text contains the Jira token. Otherwise it pushes and opens the draft PR. It uses `gh` for GitHub and `git push` options for GitLab.
+5.  **Publish.** `publish.js` stops if the branch or, on GitHub, a PR exists; there is not exactly one new commit; the commit touches a protected file (CI files, build or install scripts, hooks, dependency files, agent configuration, `.env` and secret files); or the change or PR text contains the Jira token; or, on GitLab, a body line starts with a quick action such as `/merge`. Otherwise it pushes and opens the draft PR. It uses `gh` for GitHub and `git push` options for GitLab.
 6.  **Report.** Every run, stopped or not, ends with the ticket, site, account, step reached, stop reason, commands and results, and what exists locally and on the host. If a stopped run keeps a worktree, the report gives the commands that remove it.
 
 The PR body holds the ticket link, the expected and actual behavior taken from the ticket, the root cause, the check command and its output before and after the fix, test results, and anything assumed or not verified. It summarizes ticket text instead of quoting it.
@@ -136,18 +136,36 @@ The skill asks no questions, but Claude Code can still prompt, and the run waits
 ### To verify before building
 
 *   Real ticket descriptions are enough: reproduce and fix a few recent bugs by hand, pushing nothing. Check the protected file list against those fixes.
-*   A hook declared in a plugin skill runs as the [Claude Code hooks documentation](https://code.claude.com/docs/en/hooks) says, and blocks in auto mode and when its script is missing.
+*   **Verified 2026-12-14**: a hook declared in a plugin skill, as the [Claude Code hooks documentation](https://code.claude.com/docs/en/hooks) describes, blocks in auto mode and when its script is missing. See [Hook test results](#hook-test-results).
 *   A scoped, read-only Jira token works, and API version 2 returns the description as plain text.
 *   GitLab accepts draft merge request push options on the version in use and prints the merge request address.
 *   Draft pull requests are available on the GitHub plan in use.
 *   `gh` works with the repository's remote, including an SSH host alias.
+
+### Hook test results
+
+Run on 2026-12-14 with Claude Code 2.1.346 on Windows, in headless sessions. A throwaway plugin loaded with `--plugin-dir` used a minimal stand-in for `guard.js`, and pushes went to a local repository.
+
+| Check | Result |
+|---|---|
+| No hook (control) | Pushes and a connector call went through |
+| `git push` from Bash and from PowerShell, auto mode | Blocked |
+| Connector (MCP) tool call | Blocked |
+| Script missing, with `onFailure: "block"` | Shell and connector calls blocked |
+| Script missing, without `onFailure` | Calls went through |
+| `git push` in a later turn of the same session | Blocked |
+| `allowed-tools` rule with `${CLAUDE_PLUGIN_ROOT}`, default mode | The plugin script ran; another script needed approval |
+| `rtk git push`, checking only the program name | Went through, so `guard.js` must skip the `rtk` wrappers |
+
+Not tested: an interactive session, a marketplace install, and whether `disable-model-invocation` stops Claude starting the skill. The added `git branch`, `git ls-remote` and `git worktree` rules are also untested.
 
 ## Risks and Limits
 
 | Risk or limit | What reduces it |
 |---|---|
 | One session reads the raw ticket and has a shell, the Jira token and the `git` and `gh` credentials. Planted instructions could run commands or send data out | The hook limits only pushes, merges and connectors. Accepted by author |
-| A push hidden inside another script, or a change to the plugin's scripts, gets past the hook | Branch protection on the git host (recommended, not required) |
+| A run misled by ticket text could edit the local `.t2pr.json`, for example to drop an extra protected path or change the test command | The skill instructs Claude never to edit it. The built-in protected list and the `origin` address check still apply, though the latter compares against that file. Accepted by author |
+| A push hidden inside another script or behind an unlisted wrapper, or a change to the plugin's scripts, gets past the hook | Branch protection on the git host (recommended, not required) |
 | Every session and subprocess in the project can read the token. An encoded copy of it is not detected | A read-only scope, once verified |
 | Pushing may start CI that holds secrets before anyone reviews the change. New source and test files run there too | Limit the CI secrets available to `t2pr/*` branches |
 | The same session reads the ticket, writes the check and fixes the code, so the check may not match the real bug | The PR body shows expected and actual behavior for the reviewer |
@@ -215,7 +233,7 @@ These apply to every file below.
 #### 1. `scripts/lib/config.js` (create)
 
 *   **Why**: the scripts that read settings must read them the same way.
-*   **Changes**: load `.t2pr.json` for every script: fetch `origin`, get its HEAD branch from `git ls-remote --symref origin HEAD`, read the file with `git show origin/<branch>:.t2pr.json`, and validate it. The file must be committed and pushed on that branch; `defaultBranch` is the PR base. Validate the key; require `git remote get-url origin` (and the push URL) to equal `gitRemote` exactly; hold the protected path list:
+*   **Changes**: load `.t2pr.json` for every script: fetch `origin`, find the main checkout with `git worktree list` (a run's worktree has no copy of an ignored file), read the local file there and validate it. `defaultBranch` is the PR base. Validate the key; require `git remote get-url origin` (and the push URL) to equal `gitRemote` exactly; hold the protected path list:
     *   CI: `.github/**`, `.gitlab-ci.yml`, `.gitlab/**`, `.circleci/**`, `Jenkinsfile`, `azure-pipelines.yml`
     *   Build and install: `Dockerfile*`, `docker-compose*`, `Makefile`, `*.sh`, `*.ps1`, `*.cmd`, `*.bat`, `gradlew`
     *   Hooks: `.husky/**`, `.githooks/**`, `.pre-commit-config.yaml`
@@ -228,7 +246,7 @@ These apply to every file below.
 
 *   **Why**: preflight must not depend on the model comparing values by eye.
 *   **Command**: `node scripts/preflight.js <KEY>`.
-*   **Checks**: git is present; for GitHub, `gh` is present and `gh repo view` succeeds; the config loads; both environment variables are non-empty (prints only "set" or "missing"); `.t2pr/` and `.claude/settings.local.json` are ignored by git; `origin` matches `gitRemote`; the key prefix matches `projectKey`.
+*   **Checks**: git is present; for GitHub, `gh` is present and `gh repo view` succeeds; the config loads; both environment variables are non-empty (prints only "set" or "missing"); `.t2pr.json`, `.t2pr/` and `.claude/settings.local.json` are ignored by git; `origin` matches `gitRemote`; the key prefix matches `projectKey`; the working directory is the repository root (compared as real paths), so that the worktree stays inside it.
 *   **Exit codes**: 0 all pass; 2 otherwise, listing every failure.
 
 #### 2. `scripts/jira-fetch.js` (create)
@@ -237,17 +255,18 @@ These apply to every file below.
 *   **Command**: `node scripts/jira-fetch.js <KEY>`, run from the repository root.
 *   **Behavior**: check the key prefix against `projectKey`. `GET https://<jiraSite>/_edge/tenant_info`, without credentials, and read `cloudId`. Then `GET https://api.atlassian.com/ex/jira/<cloudId>/rest/api/2/issue/<KEY>?fields=issuetype,summary,description,environment` (plus `stepsField`) with HTTP Basic, email and token. Each text field must be a string or null; anything else ends with exit 6 and names the field. Use `node:https`, which follows no redirects; a redirect is exit 3. Each request times out after 30 seconds.
 *   **Output**: one JSON object on stdout: `key`, `site`, `account`, `type`, `summary`, `description`, `environment`, `steps` and `truncated` (names of cut fields). Each field over 30,000 characters is cut. Errors are one line on stderr. The token is never printed.
-*   **Exit codes**: 0 success, 2 configuration or credentials missing, 3 Jira refused the request or the issue was not found, 4 key does not belong to the project, 5 not a bug (the type name is printed), 6 network error, timeout, 429, 5xx or unreadable response.
+*   **Exit codes**: 0 success, 2 configuration or credentials missing, 3 Jira refused the request or the issue was not found, 4 key does not belong to the project, or Jira returns a different issue key (such as for a moved issue), 5 not a bug (the type name is printed), 6 network error, timeout, 429, 5xx or unreadable response.
 
 #### 3. `scripts/guard.js` (create)
 
 *   **Why**: blocks the direct push and merge commands listed below.
 *   **Input**: the hook's JSON on standard input.
 *   **Blocks** (exit code 2, with a reason: pushes go through `publish.js`, and the run does not merge):
-    *   Shell commands. Split the command at `;`, `&&`, `||`, `|` and new lines outside quotes, and also read the inside of `$(...)`, backticks and the string given to `bash -c`, `sh -c`, `pwsh -Command` or `cmd /c`. In each part, skip variable assignments and a leading `&`, then take the program's file name without `.exe`.
+    *   The `Monitor` tool also runs shell commands, so its command is checked like a `Bash` command and the hook matcher includes it. A `Monitor` call with no command is allowed.
+    *   Shell commands. Split the command at `;`, `&&`, `||`, `|` and new lines outside quotes, and also read the inside of `$(...)`, backticks and the string given to `bash -c`, `sh -c`, `pwsh -Command` or `cmd /c`. In each part, skip variable assignments, a leading `&` and the wrappers `rtk` and `rtk proxy`, then take the program's file name without `.exe`.
     *   Block `git` with subcommand `push` or `send-pack` after any global options; `gh pr create`, `gh pr merge` and `gh api`; `glab mr create`, `glab mr merge` and `glab api`; in each case after any options.
     *   Every connector tool: any tool name starting with `mcp__`. The run needs none, so `guard.js` does not classify servers or actions.
-*   **Examples**: blocked: `git  push`, `git.exe push`, `git -C ../x push`, `cd a && git push`, `gh -R o/r pr create`, `bash -c "git push"`. Allowed: `git stash push`, `git commit -m "fix git push retry"`, `grep "git push" README.md`.
+*   **Examples**: blocked: `git  push`, `git.exe push`, `git -C ../x push`, `cd a && git push`, `rtk git push`, `rtk proxy git push`, `gh -R o/r pr create`, `bash -c "git push"`. Allowed: `git stash push`, `git commit -m "fix git push retry"`, `grep "git push" README.md`.
 *   **Allows** everything else.
 *   **On error**: any failure in the script, including unreadable input, exits 2.
 
@@ -255,10 +274,11 @@ These apply to every file below.
 
 *   **Why**: the only script that pushes and opens a PR.
 *   **Command**: `node scripts/publish.js --key <KEY> --title <text> --body-file <path>`, run with the worktree as the working directory.
-*   **Settings source**: `config.js` (from `origin`, not the working copy), so edits to `.t2pr.json` in the working copy do not affect `publish.js`.
-*   **Stops if**: the current branch is not `t2pr/<KEY>`; `origin` differs from `gitRemote`; the branch exists on the host; on GitHub, `gh pr list --head t2pr/<KEY> --state all --json url` returns a PR; there are uncommitted changes; there is not exactly one commit ahead of the freshly fetched `origin/<defaultBranch>`; a path in `git diff --name-status --no-renames` for that commit is protected; `T2PR_JIRA_TOKEN` is empty; the token appears in any added or changed file, the commit message, the title or the body; or the body is empty.
-*   **GitHub**: push the branch without force, then create a draft PR against `defaultBranch` with `gh`.
-*   **GitLab**: one push without force, using merge request options for create, draft, target, title and description. Line breaks in the description are sent as the two characters `\n`. Take the merge request address from the server's push output. If there is none, exit 12 with the branch name.
+*   **Settings source**: `config.js`, which reads the local `.t2pr.json` in the main checkout. An edit to that file does affect `publish.js`.
+*   **Stops if**: the current branch is not `t2pr/<KEY>`; `origin` differs from `gitRemote`; the branch exists on the host; on GitHub, `gh pr list --head t2pr/<KEY> --state all --json url` returns a PR; there are uncommitted changes; there is not exactly one commit ahead of the freshly fetched `origin/<defaultBranch>`; a path in `git diff --name-status --no-renames` for that commit is protected; `T2PR_JIRA_TOKEN` is empty; the token appears in any added or changed file, the commit message, the title or the body; the body is empty; or, on GitLab, a body line starts with `/word` (leading spaces included, also inside code blocks), because GitLab runs such lines as quick actions.
+*   **Push**: `--force-with-lease=refs/heads/t2pr/<KEY>:`. The expected value is empty, which means create only: the push is refused if the branch exists, so it never overwrites.
+*   **GitHub**: push the new branch, then create a draft PR against `defaultBranch` with `gh`.
+*   **GitLab**: one such push, using merge request options for create, draft, target, title and description. Line breaks in the description are sent as the two characters `\n`. Take the merge request address from the server's push output. If there is none, exit 12 with the branch name.
 *   **Partial failure**: if the push succeeds and creating the PR fails, report the branch name and the command the user can run. Do not delete the branch.
 *   **Output**: `{"url": ...}` on stdout.
 *   **Exit codes**: 0 published; 2 configuration missing; 10 a check failed, nothing pushed; 11 git or host command failed, nothing pushed; 12 pushed but no PR, with `{"branch": ..., "command": ...}` on stdout. Reasons go to stderr.
@@ -274,8 +294,15 @@ These apply to every file below.
       - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/preflight.js" *)
       - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/jira-fetch.js" *)
       - Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/publish.js" *)
+      - Bash(git rev-parse --show-toplevel)
       - Bash(git fetch origin)
+      - Bash(git ls-remote --heads origin *)
+      - Bash(git branch --list *)
+      - Bash(git branch -d *)
+      - Bash(git worktree list)
       - Bash(git worktree add *)
+      - Bash(git worktree remove *)
+      - Bash(test -e *)
       - Bash(git status *)
       - Bash(git diff *)
       - Bash(git log *)
@@ -284,7 +311,7 @@ These apply to every file below.
       - Bash(gh pr list *)
     hooks:
       PreToolUse:
-        - matcher: "Bash|PowerShell"
+        - matcher: "Bash|PowerShell|Monitor"
           hooks:
             - type: command
               command: node
@@ -310,7 +337,7 @@ These apply to every file below.
 #### 6. `test/config.test.js`, `test/jira-fetch.test.js`, `test/guard.test.js`, `test/publish.test.js`, `test/preflight.test.js`, `test/helpers.js` (create)
 
 *   **Why**: the enforced rules need proof. Uses the test runner built into Node. `test/helpers.js` holds the fake Jira server, temporary repositories and fake `gh`.
-*   **Cases**: each exit code of `jira-fetch.js` against a local fake server, and no token in output; each blocked and allowed command for `guard.js`, including chained commands, options before `push`, both shells and unreadable input; each stop case of `publish.js` against a temporary local repository, checking nothing reached the remote; protected path matching; exact remote match; successful publish on each host, partial failure, config validation, truncation, redirect refusal and each preflight failure. Each script exports `run(argv, deps)`, which returns the exit code; the command line passes the real dependencies and tests pass fakes. No environment variable or argument overrides them.
+*   **Cases**: each exit code of `jira-fetch.js` against a local fake server, and no token in output; each blocked and allowed command for `guard.js`, including chained commands, `rtk` wrappers, options before `push`, both shells and unreadable input; each stop case of `publish.js` against a temporary local repository, checking nothing reached the remote; protected path matching; exact remote match; successful publish on each host, partial failure, config validation, truncation, redirect refusal and each preflight failure. Each script exports `run(argv, deps)`, which returns the exit code; the command line passes the real dependencies and tests pass fakes. No environment variable or argument overrides them.
 
 #### 7. `docs/start-setup.md` (create)
 
@@ -323,7 +350,7 @@ These apply to every file below.
 
 #### 9. `EGM.md` (modify)
 
-*   Replace the statement that the plugin has no program code. Add `start` to the skills table, its external reads and writes to the side effects table, and the test command to System Verification. Also change the version to 0.2.0; say `start` runs only when typed; say "apply only when the matching tool is connected" does not cover `start`; replace "No test manifest or automated tests were found"; and record that the guard stays active for the rest of the session.
+*   Replace the statement that the plugin has no program code. Add `start` to the skills table, its external reads and writes to the side effects table, and the test command to System Verification. Also say `start` runs only when typed; say "apply only when the matching tool is connected" does not cover `start`; replace "No test manifest or automated tests were found"; and record that the guard stays active for the rest of the session.
 
 #### 10. `CONNECTORS.md` (modify)
 
@@ -331,7 +358,7 @@ These apply to every file below.
 
 #### 11. `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` (modify)
 
-*   Version `0.2.0` in `plugin.json`. Add bug-to-PR to both descriptions.
+*   The version stays `0.1.0`, because nobody uses the plugin yet. Add bug-to-PR to both descriptions.
 
 `skills/debug/SKILL.md` and `.mcp.json` are not changed.
 
