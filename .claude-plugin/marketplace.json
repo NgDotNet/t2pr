@@ -1,0 +1,13 @@
+{
+  "name": "t2pr",
+  "owner": {
+    "name": "NgDotNet"
+  },
+  "plugins": [
+    {
+      "name": "t2pr",
+      "source": "./",
+      "description": "Engineering workflow skills for standups, code review, debugging, architecture decisions, system design, testing strategy, tech debt, deploy checklists, incident response, and documentation."
+    }
+  ]
+}
