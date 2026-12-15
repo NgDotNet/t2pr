@@ -1,7 +1,7 @@
 {
   "name": "t2pr",
   "version": "0.1.0",
-  "description": "Engineering workflow skills for standups, code review, debugging, architecture decisions, system design, testing strategy, tech debt, deploy checklists, incident response, and documentation. Works with your existing tools or standalone.",
+  "description": "Engineering workflow skills for standups, code review, debugging, architecture decisions, system design, testing strategy, tech debt, deploy checklists, incident response, and documentation. Works with your existing tools or standalone. In Claude Code, also takes a Jira bug to a draft pull request.",
   "author": {
     "name": "NgDotNet"
   }

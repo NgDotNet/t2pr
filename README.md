@@ -1,6 +1,6 @@
 # t2pr Plugin
 
-A software engineering plugin primarily designed for [Cowork](https://claude.com/product/cowork), Anthropic's agentic desktop application — though it also works in Claude Code. Helps with standups, code review, debugging, architecture decisions, system design, testing strategy, tech debt, deploy checklists, incident response, and technical documentation. Works with any engineering team — standalone with your input, supercharged when you connect your source control, project tracker, and monitoring tools.
+A software engineering plugin primarily designed for [Cowork](https://claude.com/product/cowork), Anthropic's agentic desktop application — though it also works in Claude Code. Helps with standups, code review, debugging, architecture decisions, system design, testing strategy, tech debt, deploy checklists, incident response, and technical documentation. Works with any engineering team — standalone with your input, supercharged when you connect your source control, project tracker, and monitoring tools. The `start` skill is different: see [From a Jira bug to a draft PR](#from-a-jira-bug-to-a-draft-pr).
 
 ## Installation
 
@@ -10,7 +10,7 @@ claude --plugin-dir /path/to/t2pr
 
 ## Skills
 
-Claude uses these automatically when relevant. You can also invoke any of them with a slash command:
+Except for `start`, Claude uses these automatically when relevant. You can invoke any of them with a slash command:
 
 | Skill | Command | Description |
 |---|---|---|
@@ -21,11 +21,27 @@ Claude uses these automatically when relevant. You can also invoke any of them w
 | `documentation` | `/t2pr:documentation` | Write and maintain technical documentation — READMEs, API docs, runbooks, onboarding guides |
 | `incident-response` | `/t2pr:incident-response` | Triage an incident, post status updates, and write a blameless postmortem |
 | `standup` | `/t2pr:standup` | Generate a standup update from your recent activity |
+| `start` | `/t2pr:start <JIRA-KEY>` | Reproduce and fix a Jira bug, then push a branch and open a draft PR |
 | `system-design` | `/t2pr:system-design` | Design systems and services — requirements, API design, data modeling, scaling |
 | `tech-debt` | `/t2pr:tech-debt` | Identify, categorize, and prioritize technical debt, with a phased remediation plan |
 | `testing-strategy` | `/t2pr:testing-strategy` | Design test strategies and test plans — what to test, test types, coverage targets |
 
 ## Example Workflows
+
+### From a Jira bug to a draft PR
+
+```
+/t2pr:start APP-12
+```
+
+Reads the ticket, reproduces the bug in a new worktree, fixes it, runs the tests, then pushes a new branch and opens a draft pull request (GitLab: merge request) for you to review. It stops with a report if the issue is not a bug, the bug cannot be reproduced, or a check fails.
+
+Unlike the other skills, `start`:
+
+- needs Node.js 18 or later, Jira Cloud, and GitHub or GitLab;
+- works only in Claude Code (2.1.295 or later), not in Cowork;
+- runs only when you type it;
+- pushes code, so each project needs [setup](docs/start-setup.md) first.
 
 ### Morning Standup
 
@@ -79,7 +95,7 @@ Get a deployment checklist customized to your service and what's changing.
 
 ## Standalone + Supercharged
 
-Every skill works without any integrations. Some can do more with connected tools:
+Every skill except `start` works without any integrations. Some can do more with connected tools:
 
 | What You Can Do | Standalone | Supercharged With |
 |-----------------|------------|-------------------|

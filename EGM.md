@@ -1,13 +1,14 @@
 # t2pr Blueprint
 
 ## System Overview
-`t2pr` (version 0.1.0) is a plugin of engineering workflow skills [`.claude-plugin/plugin.json:name`, `version`, `description`]. It is made of instructions in Markdown and configuration in JSON, with no program code. Each skill is a `skills/<name>/SKILL.md` file. `.mcp.json` configures the external tool servers. The human-written introduction and examples are in [README.md](./README.md).
+`t2pr` (version 0.1.0) is a plugin of engineering workflow skills [`.claude-plugin/plugin.json:name`, `version`, `description`]. Each skill is a `skills/<name>/SKILL.md` file of instructions, and configuration is in JSON. The only program code is the Node.js scripts in `scripts/`, which `start` uses, with tests in `test/`; they use the standard library only [`docs/designs/t2pr-start.md:Shared definitions`]. `.mcp.json` configures the external tool servers. The human-written introduction and examples are in [README.md](./README.md).
 
 ## Local Interface & Invariants
 
 ### Interface
 - Plugin identity: `t2pr` [`.claude-plugin/plugin.json:name`].
-- Claude uses the skills automatically when relevant, based on each skill's `description`. They can also be invoked as `/t2pr:<skill>` [`README.md:Skills`, `skills/<name>/SKILL.md:description`].
+- Claude uses the skills other than `start` automatically when relevant, based on each skill's `description`. All can be invoked as `/t2pr:<skill>` [`README.md:Skills`, `skills/<name>/SKILL.md:description`].
+- `start` runs only when the user types it [`skills/start/SKILL.md:disable-model-invocation`]. It works in Claude Code 2.1.295 or later, not in Cowork, and needs per-project setup [`docs/start-setup.md`].
 - External tool servers, all of type `http`: `slack`, `linear`, `asana`, `atlassian`, `notion`, `github`, `pagerduty`, `datadog` [`.mcp.json:mcpServers`].
 - The `datadog` URL uses an `/api/unstable/` path [`.mcp.json:mcpServers.datadog.url`].
 - Tool placeholders: `~~chat`, `~~source control`, `~~project tracker`, `~~knowledge base`, `~~monitoring`, `~~incident management`, `~~CI/CD` [`CONNECTORS.md:Connectors for this plugin`].
@@ -15,9 +16,14 @@
 ### Invariants
 - Connector sections refer to tools by `~~category`, and any server in the category works [`CONNECTORS.md:How tool references work`]. Some skill text still names products: PagerDuty/Opsgenie [`skills/incident-response/SKILL.md:If Connectors Available`] and Slack [`skills/standup/SKILL.md:Tips`].
 - No server is preconfigured for `~~CI/CD` [`CONNECTORS.md:Connectors for this plugin`].
+- `start` uses no connector [`CONNECTORS.md:Connectors`].
+- `publish.js` is the only script that pushes. It pushes one commit to a new branch and opens a draft, and refuses protected files and the Jira token [`scripts/publish.js`, `scripts/lib/config.js:PROTECTED_PATHS`].
+- `start` settings are read from the local `.t2pr.json` in the main checkout, which git ignores [`scripts/lib/config.js:loadConfig`].
 
 ### Side Effects
 - The `slack` server uses OAuth with a fixed client ID and callback port 3118 [`.mcp.json:mcpServers.slack.oauth`].
+- Invoking `start` registers a hook that blocks recognized direct push and merge commands and every connector (MCP) tool. The guard stays active for the rest of the session, until exit, `/clear` or `/resume` [`skills/start/SKILL.md:hooks`, `scripts/guard.js`, `docs/designs/t2pr-start.md:Risks and Limits`].
+- `start` creates the local branch `t2pr/<KEY>` and writes a worktree and reports under `.t2pr/` in the target repository [`skills/start/SKILL.md`].
 
 ## Subdirectories & System Boundaries
 
@@ -30,6 +36,7 @@
 | `documentation` | [SKILL.md](./skills/documentation/SKILL.md) | No `argument-hint` | Guidance for READMEs, API docs, runbooks, architecture docs and onboarding guides |
 | `incident-response` | [SKILL.md](./skills/incident-response/SKILL.md) | `<incident description or alert>` | Modes `new`, `update`, `postmortem`; severity SEV1 to SEV4 |
 | `standup` | [SKILL.md](./skills/standup/SKILL.md) | `[yesterday \| today \| blockers]` | Formats recent activity as yesterday, today, blockers |
+| `start` | [SKILL.md](./skills/start/SKILL.md) | `<JIRA-KEY>` | Reproduces and fixes a Jira bug, then opens a draft PR |
 | `system-design` | [SKILL.md](./skills/system-design/SKILL.md) | No `argument-hint` | Requirements, high-level design, deep dive, scale, trade-offs |
 | `tech-debt` | [SKILL.md](./skills/tech-debt/SKILL.md) | No `argument-hint` | Categorizes and ranks technical debt |
 | `testing-strategy` | [SKILL.md](./skills/testing-strategy/SKILL.md) | No `argument-hint` | Produces test plans and identifies coverage gaps |
@@ -45,7 +52,7 @@ Inputs come from the `argument-hint` field in each skill's front matter.
 - `tech-debt` ranks items by `(Impact + Risk) x (6 - Effort)`, each scored 1 to 5 [`skills/tech-debt/SKILL.md:Prioritization Framework`].
 
 ## Global Side Effects
-These actions apply only when the matching tool is connected. The cited sections do not say to ask the user before reading or writing.
+Except for `start`, these actions apply only when the matching tool is connected; `start` uses no connector and acts through its scripts, `git` and `gh`. The cited sections do not say to ask the user before reading or writing, and `start` says to ask nothing.
 
 | Skill | Reads from external tools | Writes to external tools | Source |
 |---|---|---|---|
@@ -55,10 +62,14 @@ These actions apply only when the matching tool is connected. The cited sections
 | `deploy-checklist` | Release diff, PR approvals, build and test status, metric baselines | Sets up a post-deploy metric watch | [`skills/deploy-checklist/SKILL.md:If Connectors Available`] |
 | `incident-response` | Alert details and metrics | Creates or updates incidents, pages on-call responders, posts status updates, creates a war room channel | [`skills/incident-response/SKILL.md:If Connectors Available`] |
 | `standup` | Commits, PRs, ticket changes, sprint items, chat discussions | None listed | [`skills/standup/SKILL.md:If Connectors Available`] |
+| `start` | One Jira Cloud ticket (no comments), the git remote and, on GitHub, existing PRs | Pushes a new branch `t2pr/<KEY>` and opens a draft PR or merge request; writes nothing to Jira | [`skills/start/SKILL.md`, `scripts/jira-fetch.js`, `scripts/publish.js`] |
 
 The other skills list no external reads or writes.
 
 ## System Verification
-No test manifest or automated tests were found. To check the plugin manifest (not run while writing this file):
+There is no build and no `package.json`. From the repository root:
 
-- Run: `claude plugin validate .claude-plugin/plugin.json`
+- Tests for the scripts: `node --test` [`docs/designs/t2pr-start.md:Verification Plan`]
+- Plugin manifest: `claude plugin validate .claude-plugin/plugin.json`
+
+Behavior that tests cannot cover has a manual checklist [`docs/start-setup.md:Manual checklist`].
