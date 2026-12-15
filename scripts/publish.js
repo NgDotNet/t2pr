@@ -120,6 +120,11 @@ function commitToPush(deps, ref, defaultBranch) {
   return { head, parent: parents[0] };
 }
 
+/* The subject of the commit that will be pushed. */
+function commitSubject(deps, head) {
+  return git(deps, ['show', '-s', '--format=%s', head]).replace(/\r?\n$/, '');
+}
+
 function changedFiles(deps, { head, parent }) {
   const out = git(deps, [
     'diff', '--name-status', '--no-renames', '-z', '--no-relative', '--ignore-submodules=none', parent, head, '--',
@@ -227,16 +232,18 @@ function push(deps, ref, head, options) {
 const quote = (text) => (/^[A-Za-z0-9_./:=-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`);
 
 function recoveryCommand(config, branch, title, bodyPath, repoArgs) {
+  const empty = config.prBody !== 'full';
   if (config.gitHost === 'github') {
     return [
       'gh', 'pr', 'create', '--draft', '--base', config.defaultBranch, '--head', branch,
-      '--title', title, '--body-file', bodyPath, ...repoArgs,
+      '--title', title, ...(empty ? ['--body', ''] : ['--body-file', bodyPath]), ...repoArgs,
     ].map(quote).join(' ');
   }
   const words = [
     'glab', 'mr', 'create', '--draft', '--target-branch', config.defaultBranch,
     '--source-branch', branch, '--title', title,
   ].map(quote);
+  if (empty) return `${words.join(' ')} --description ''`;
   return `${words.join(' ')} --description "$(cat ${quote(bodyPath)})"`;
 }
 
@@ -246,7 +253,7 @@ function createGithubPullRequest(deps, config, branch, title, body, repoArgs) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 't2pr-body-'));
   try {
     const file = path.join(folder, 'body.md');
-    fs.writeFileSync(file, body);
+    fs.writeFileSync(file, body); // empty in "empty" mode
     const result = deps.exec(
       'gh',
       [
@@ -267,13 +274,16 @@ function createGithubPullRequest(deps, config, branch, title, body, repoArgs) {
 }
 
 function gitlabOptions(config, title, body) {
-  return [
+  const options = [
     'merge_request.create',
     'merge_request.draft',
     `merge_request.target=${config.defaultBranch}`,
     `merge_request.title=${title}`,
-    `merge_request.description=${body.replace(/\n/g, '\\n')}`,
   ];
+  // Open question in the design: whether GitLab accepts an empty description.
+  // Leaving it out until that is tested on a real server.
+  if (body !== '') options.push(`merge_request.description=${body.replace(/\n/g, '\\n')}`);
+  return options;
 }
 
 // Only the server's own lines, and only a numbered request: GitLab also prints
@@ -294,9 +304,11 @@ function publish(argv, deps, state) {
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f]/.test(title)) throw new Stop(10, 'the title must be one line of text');
   if (state.token === '') throw new Stop(2, 'T2PR_JIRA_TOKEN is missing');
-  const body = readBody(deps, args.bodyFile);
+  const fullBody = readBody(deps, args.bodyFile);
 
   const config = loadConfig(deps);
+  // From here on, "body" is only what is sent to the host.
+  const body = config.prBody === 'full' ? fullBody : '';
   assertKeyInProject(key, config.projectKey);
   assertOriginMatches(deps, config.gitRemote);
 
@@ -312,6 +324,10 @@ function publish(argv, deps, state) {
   const places = findToken(deps, state.token, commit.head, files, title, body);
   if (places.length > 0) {
     throw new Stop(10, ...places.map((place) => `the Jira token appears in ${place}`));
+  }
+
+  if (commitSubject(deps, commit.head) !== title) {
+    throw new Stop(10, 'the commit subject differs from the title');
   }
 
   const github = config.gitHost === 'github';

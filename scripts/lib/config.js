@@ -42,7 +42,8 @@
  *   validateConfig(value) -> config
  *     value is the parsed JSON. Returns a new object with every field present:
  *     setupCommand and stepsField are null when absent, bugTypes defaults to
- *     ['Bug'], extraProtectedPaths to []. Throws 'config-invalid' with one
+ *     ['Bug'], extraProtectedPaths to [], titleTemplate to
+ *     'fix: {summary} [{key}]', prBody to 'empty'. Throws 'config-invalid' with one
  *     entry in failures for each bad or unknown field.
  *
  *   isBugType(typeName, config) -> boolean
@@ -214,6 +215,17 @@ function isBranchName(value) {
   );
 }
 
+const DEFAULT_TITLE_TEMPLATE = 'fix: {summary} [{key}]';
+
+// The text outside {summary} and {key} must be safe inside the double quotes
+// the skill puts around the title in `git commit -m` and `--title`.
+function isTitleTemplate(value) {
+  if (typeof value !== 'string' || value.startsWith('-')) return false;
+  if (!value.includes('{summary}') || !value.includes('{key}')) return false;
+  const literal = value.split('{summary}').join('').split('{key}').join('');
+  return /^[A-Za-z0-9 .,:_()[\]-]*$/.test(literal);
+}
+
 // name: [required, test, what it must be]
 const FIELDS = {
   jiraSite: [
@@ -243,6 +255,12 @@ const FIELDS = {
     'a custom field id such as customfield_10042',
   ],
   extraProtectedPaths: [false, isTextList, 'a list of path patterns'],
+  titleTemplate: [
+    false,
+    isTitleTemplate,
+    'one line with {summary} and {key}, no other braces, only letters, digits, spaces and . , : - _ ( ) [ ], not starting with "-"',
+  ],
+  prBody: [false, (v) => v === 'empty' || v === 'full', '"empty" or "full"'],
 };
 
 function invalidConfig(failures) {
@@ -280,6 +298,8 @@ function validateConfig(value) {
     bugTypes: has('bugTypes') ? [...value.bugTypes] : ['Bug'],
     stepsField: has('stepsField') ? value.stepsField : null,
     extraProtectedPaths: has('extraProtectedPaths') ? [...value.extraProtectedPaths] : [],
+    titleTemplate: has('titleTemplate') ? value.titleTemplate : DEFAULT_TITLE_TEMPLATE,
+    prBody: has('prBody') ? value.prBody : 'empty',
   };
 }
 

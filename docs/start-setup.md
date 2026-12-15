@@ -63,7 +63,9 @@ Create it in the repository root:
   "testCommand": "npm test",
   "bugTypes": ["Bug"],
   "stepsField": "customfield_10042",
-  "extraProtectedPaths": ["migrations/**"]
+  "extraProtectedPaths": ["migrations/**"],
+  "titleTemplate": "fix: {summary} [{key}]",
+  "prBody": "empty"
 }
 ```
 
@@ -79,6 +81,8 @@ Create it in the repository root:
 | `bugTypes` | No | Issue type names treated as bugs. Default `["Bug"]` |
 | `stepsField` | No | Id of the custom field with steps to reproduce. Remove it if you have none |
 | `extraProtectedPaths` | No | More paths a run may not change |
+| `titleTemplate` | No | Text used for both the commit message and the PR title. Needs `{summary}` and `{key}`; only letters, digits, spaces and `. , : - _ ( ) [ ]` otherwise. Default `fix: {summary} [{key}]` |
+| `prBody` | No | `"empty"` (default) leaves the PR body empty; `"full"` sends the full body. The full body is always saved to `.t2pr/runs/<KEY>-body.md` |
 
 **Keep this file local: add it to `.gitignore` (step 2) and do not commit it.** The scripts read it from your main checkout, including during a run in a worktree. Unknown fields are rejected.
 
@@ -128,7 +132,7 @@ Add allow rules only for this project's own `setupCommand` and `testCommand`, wr
 
 1. Start a new session at the repository root (preflight fails in a subfolder), in accept-edits or auto mode, so that file edits do not wait for you. Do not bypass permissions: a command planted in a ticket would then run without a prompt.
 2. Type `/t2pr:start APP-12`.
-3. Read the report, then review the draft PR. No script checks that a test failed before the fix and passed after it; check this in the PR body.
+3. Read the report, then review the draft PR. No script checks that a test failed before the fix and passed after it; check this in `.t2pr/runs/<KEY>-body.md` (the PR body is empty unless `prBody` is `"full"`).
 4. Start a new session afterwards. The guard stays active until the session ends, `/clear` or `/resume`, and blocks direct pushes and connector tools. Do not resume a run's conversation.
 
 A stopped run that kept a worktree blocks the next run for that key. Remove it with the commands in the report.

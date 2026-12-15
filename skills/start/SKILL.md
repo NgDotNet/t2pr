@@ -69,7 +69,7 @@ Take one Jira bug to a draft pull request (GitLab: merge request). The argument 
 4. Run `git rev-parse --show-toplevel` to get `ROOT`.
 5. If preflight did not exit 0, stop and report every failure it listed.
 
-Take `site`, `gitHost`, `defaultBranch`, `setupCommand` and `testCommand` from preflight's output. Never create or edit `.t2pr.json`: it sets what this run may do.
+Take `site`, `gitHost`, `defaultBranch`, `setupCommand`, `testCommand` and `titleTemplate` from preflight's output. Never create or edit `.t2pr.json`: it sets what this run may do.
 
 ## 2. Read the ticket
 
@@ -110,9 +110,9 @@ Stop as soon as you see that the fix needs a protected file, at any depth:
 
 1. In `WT`, stage only the files of the fix and the new test: `git add -- <file> <file>`.
 2. Run `git status --porcelain --untracked-files=all`. Stop if anything is unstaged or untracked.
-3. Run `git commit -m "KEY: <short summary>"` with the user's git identity: no `--author`, no `--amend`, no `--no-verify`. Make exactly one commit. Stop if the commit fails.
-4. Use the same `KEY: <short summary>` as the PR title. Write it yourself, using only letters, digits, spaces and `. , : - _ ( )`.
-5. Write the PR body with the Write tool to `ROOT/.t2pr/runs/KEY-body.md` (Read it first if it exists). Include:
+3. Fill `titleTemplate` once into `TITLE`: replace `{key}` with `KEY` and `{summary}` with a short text you write about the defect, in your own words, not the Jira summary. Use only letters, digits, spaces and `. , : - _ ( )` in the summary. Do not start it with `fix:` and do not put the key in it. `TITLE` must be at most 100 characters; shorten the summary if it is longer.
+4. Run `git commit -m "TITLE"` with the user's git identity: one `-m`, no second line, no trailers, no `--author`, no `--amend`, no `--no-verify`. Make exactly one commit. Stop if the commit fails. Use the same `TITLE`, unchanged, as the PR title.
+5. Write the full body with the Write tool to `ROOT/.t2pr/runs/KEY-body.md` (Read it first if it exists). It is always written; the PR page shows it only if `.t2pr.json` sets `prBody` to `"full"`, otherwise the PR body is empty. Include:
    - the ticket link, `https://<site>/browse/KEY`
    - expected and actual behavior, in your own words; do not quote ticket text
    - the root cause
@@ -125,7 +125,7 @@ Stop as soon as you see that the fix needs a protected file, at any depth:
    No line may have `/` as its first non-space character, including lines inside code blocks: GitLab reads such lines as quick actions, and `publish.js` refuses the body. Indenting does not help. Reword the line, or put text before the `/`, such as `output: /path`.
 6. In `WT`, run this with the Bash timeout 600000 ms, in the foreground, because a pre-push hook may run the tests:
 
-   `node "${CLAUDE_PLUGIN_ROOT}/scripts/publish.js" --key KEY --title "KEY: <short summary>" --body-file "ROOT/.t2pr/runs/KEY-body.md"`
+   `node "${CLAUDE_PLUGIN_ROOT}/scripts/publish.js" --key KEY --title "TITLE" --body-file "ROOT/.t2pr/runs/KEY-body.md"`
 
 7. Act on the exit code. Do not run `publish.js` again.
 
@@ -156,7 +156,7 @@ Do this on every outcome, success or stop.
    - ticket key and title, site and account (or "not read")
    - outcome, step reached and, if stopped, the reason
    - commands run and their results, including baseline, before and after
-   - what exists locally (worktree, branch, commits, changes, files) and on the host (branch, PR address)
+   - what exists locally (worktree, branch, commits, changes, files) and on the host (branch, PR address); when a PR was opened, also the path `ROOT/.t2pr/runs/KEY-body.md`, which holds the proof the PR page may not show
    - the removal commands, when something was kept
    - that the guard stays active in this session: start a new session before other work, and do not resume this one
 5. Save the same report to `ROOT/.t2pr/runs/KEY.md` with the Write tool. If the file exists, Read it first and keep its text below the new report. Do not save it if there is no valid key or no `ROOT`, or if preflight said `.t2pr/` is not ignored or did not check ignored paths.

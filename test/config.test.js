@@ -63,6 +63,8 @@ test('a minimal config gets the defaults', () => {
   assert.strictEqual(result.stepsField, null);
   assert.deepStrictEqual(result.bugTypes, ['Bug']);
   assert.deepStrictEqual(result.extraProtectedPaths, []);
+  assert.strictEqual(result.titleTemplate, 'fix: {summary} [{key}]');
+  assert.strictEqual(result.prBody, 'empty');
 });
 
 test('optional fields are kept', () => {
@@ -71,6 +73,8 @@ test('optional fields are kept', () => {
     bugTypes: ['Defect'],
     stepsField: 'customfield_10042',
     extraProtectedPaths: ['infra/**'],
+    titleTemplate: '[{key}] {summary}',
+    prBody: 'full',
     gitHost: 'gitlab',
     defaultBranch: 'release/1.0',
   };
@@ -103,6 +107,12 @@ test('each field is validated', () => {
     bugTypes: ['Bug', [], [''], [1], null],
     stepsField: ['', 'steps', 'customfield_', 'customfield_1,comment', null],
     extraProtectedPaths: ['infra/**', [''], [1], null],
+    titleTemplate: [
+      '', '{summary}', '{key}', '{summary} {key} {x}', '{summary} {key} }', '-x {summary} {key}',
+      '{summary} {key}\n', '{summary} {key} "', '{summary} {key} $', '{summary} {key} `', '{summary} {key} \\',
+      5, null,
+    ],
+    prBody: ['', 'Full', 'none', true, null],
   };
   for (const [name, values] of Object.entries(bad)) {
     for (const value of values) {
