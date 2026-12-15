@@ -5,7 +5,7 @@
  *
  * Exports
  *
- *   realDeps() -> { cwd, env, stdout(str), stderr(str), exec, request }
+ *   realDeps() -> { cwd, env, stdout(str), stderr(str), exec, request, readStdin }
  *     The real dependencies passed to a script's run(argv, deps).
  *     stdout/stderr write the string as given (no newline is added).
  *     exec(file, args, { cwd }) -> { code, stdout, stderr }
@@ -14,6 +14,32 @@
  *     request(url, { headers, timeoutMs }) -> Promise<{ status, headers, body }>
  *       HTTPS GET. body is a string. Redirects are returned, not followed.
  *       Rejects on network errors and on timeout (error.code 'ETIMEDOUT').
+ *     readStdin() -> string
+ *       Synchronous read of standard input as UTF-8, without a leading BOM.
+ *
+ *   stripBom(text) -> text without a leading BOM
+ *
+ *   PLACEHOLDER_TOKEN
+ *     The value /t2pr:setup writes where the Jira token goes. Every script
+ *     rejects it before any request to Jira.
+ *
+ *   CONFIG_FILE, SETTINGS_FILE, IGNORE_ENTRIES
+ *     '.t2pr.json', '.claude/settings.local.json', and the three .gitignore
+ *     entries that keep local files out of git.
+ *
+ *   FIELDS
+ *     Field name -> [required, test, what it must be] for .t2pr.json.
+ *
+ *   redact(text), oneLine(text)
+ *     Remove credentials written into a remote address; oneLine also collapses
+ *     white space and cuts to 500 characters.
+ *
+ *   mainCheckout(deps) -> folder
+ *     The main worktree, as git lists it first.
+ *
+ *   canonical(folder) -> folder
+ *     One spelling for a folder (symlinks, Windows short names, separators and
+ *     letter case resolved), for comparing two paths.
  *
  *   T2prError(code, reason, failures?)
  *     The error thrown by every function below. message === reason, one line.
@@ -32,8 +58,8 @@
  *   assertKeyInProject(key, projectKey) -> void
  *     key is a normalized key. Throws 'key-mismatch'.
  *
- *   loadConfig(deps) -> config
- *     Fetches origin, then reads and validates the local .t2pr.json in the main
+ *   loadConfig(deps, { fetch = true }) -> config
+ *     Fetches origin (unless fetch is false), then reads and validates the local .t2pr.json in the main
  *     checkout, also when deps.cwd is a linked worktree. The file is ignored by
  *     git, so a worktree has no copy. Uses deps.exec and deps.cwd.
  *     Throws 'git-failed', 'config-missing' or 'config-invalid'. It does not
@@ -68,6 +94,10 @@ const https = require('node:https');
 const path = require('node:path');
 
 const CONFIG_FILE = '.t2pr.json';
+const SETTINGS_FILE = '.claude/settings.local.json';
+const IGNORE_ENTRIES = Object.freeze(['.t2pr.json', '.t2pr/', SETTINGS_FILE]);
+// Plainly fake, and compared by exact match, so no real token equals it.
+const PLACEHOLDER_TOKEN = 'REPLACE_WITH_YOUR_JIRA_API_TOKEN';
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
@@ -164,6 +194,23 @@ function request(url, options = {}) {
   });
 }
 
+const stripBom = (text) => text.replace(/^\uFEFF/, '');
+
+function readStdin() {
+  try {
+    return stripBom(fs.readFileSync(0, 'utf8'));
+  } catch {
+    return '';
+  }
+}
+
+// One spelling for each folder: symlinks and, on Windows, short names,
+// separators and letter case.
+function canonical(folder) {
+  const real = fs.realpathSync.native(folder);
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
 function realDeps() {
   return {
     cwd: process.cwd(),
@@ -176,6 +223,7 @@ function realDeps() {
     },
     exec,
     request,
+    readStdin,
   };
 }
 
@@ -346,9 +394,9 @@ function mainCheckout(deps) {
   return first[1];
 }
 
-function loadConfig(deps) {
+function loadConfig(deps, { fetch = true } = {}) {
   // Callers compare against the freshly fetched default branch.
-  git(deps, ['fetch', 'origin']);
+  if (fetch) git(deps, ['fetch', 'origin']);
   const file = path.join(mainCheckout(deps), CONFIG_FILE);
   let text;
   try {
@@ -358,7 +406,7 @@ function loadConfig(deps) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(text.replace(/^﻿/, ''));
+    parsed = JSON.parse(stripBom(text));
   } catch (error) {
     throw invalidConfig([`not valid JSON (${oneLine(error.message)})`]);
   }
@@ -452,6 +500,16 @@ function findProtectedPaths(paths, extraProtectedPaths = []) {
 
 module.exports = {
   realDeps,
+  stripBom,
+  canonical,
+  PLACEHOLDER_TOKEN,
+  CONFIG_FILE,
+  SETTINGS_FILE,
+  IGNORE_ENTRIES,
+  FIELDS,
+  redact,
+  oneLine,
+  mainCheckout,
   T2prError,
   normalizeIssueKey,
   assertKeyInProject,

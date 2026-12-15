@@ -311,3 +311,18 @@ test('the command line sets the exit code', (t) => {
   assert.match(result.stderr, /not an issue key/);
   assert.ok(!result.stderr.includes(ENV.T2PR_JIRA_TOKEN));
 });
+
+test('the setup placeholder token fails and prints placeholder', (t) => {
+  const { deps } = setup(t, {}, { env: { T2PR_JIRA_TOKEN: 'REPLACE_WITH_YOUR_JIRA_API_TOKEN' } });
+
+  assert.equal(run(['APP-12'], deps), 2);
+  assert.match(deps.err(), /- T2PR_JIRA_TOKEN is still the setup placeholder \(replace it, then start a new session\)/);
+  assert.match(deps.err(), /\nT2PR_JIRA_TOKEN: placeholder\n/);
+});
+
+test('a failure ends with a pointer to doctor', (t) => {
+  const { deps } = setup(t);
+
+  assert.equal(run(['WEB-3'], deps), 2);
+  assert.match(deps.err(), /\nRun \/t2pr:doctor for a full report\.\n$/);
+});

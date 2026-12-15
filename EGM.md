@@ -8,6 +8,7 @@
 ### Interface
 - Plugin identity: `t2pr` [`.claude-plugin/plugin.json:name`].
 - Claude uses the skills other than `start` automatically when relevant, based on each skill's `description`. All can be invoked as `/t2pr:<skill>` [`README.md:Skills`, `skills/<name>/SKILL.md:description`].
+- `setup` and `doctor` also run only when the user types them, and neither registers the guard hook [`skills/setup/SKILL.md`, `skills/doctor/SKILL.md`].
 - `start` runs only when the user types it [`skills/start/SKILL.md:disable-model-invocation`]. It works in Claude Code 2.1.295 or later, not in Cowork, and needs per-project setup [`docs/start-setup.md`].
 - External tool servers, all of type `http`: `slack`, `linear`, `asana`, `atlassian`, `notion`, `github`, `pagerduty`, `datadog` [`.mcp.json:mcpServers`].
 - The `datadog` URL uses an `/api/unstable/` path [`.mcp.json:mcpServers.datadog.url`].
@@ -36,6 +37,8 @@
 | `documentation` | [SKILL.md](./skills/documentation/SKILL.md) | No `argument-hint` | Guidance for READMEs, API docs, runbooks, architecture docs and onboarding guides |
 | `incident-response` | [SKILL.md](./skills/incident-response/SKILL.md) | `<incident description or alert>` | Modes `new`, `update`, `postmortem`; severity SEV1 to SEV4 |
 | `standup` | [SKILL.md](./skills/standup/SKILL.md) | `[yesterday \| today \| blockers]` | Formats recent activity as yesterday, today, blockers |
+| `setup` | [SKILL.md](./skills/setup/SKILL.md) | none | Interviews the user, then writes `.t2pr.json`, three `.gitignore` entries and `.claude/settings.local.json` through `scripts/setup.js` |
+| `doctor` | [SKILL.md](./skills/doctor/SKILL.md) | none | Read-only report on whether `start` is ready, through `scripts/doctor.js` |
 | `start` | [SKILL.md](./skills/start/SKILL.md) | `<JIRA-KEY>` | Reproduces and fixes a Jira bug, then opens a draft PR |
 | `system-design` | [SKILL.md](./skills/system-design/SKILL.md) | No `argument-hint` | Requirements, high-level design, deep dive, scale, trade-offs |
 | `tech-debt` | [SKILL.md](./skills/tech-debt/SKILL.md) | No `argument-hint` | Categorizes and ranks technical debt |
@@ -62,6 +65,8 @@ Except for `start`, these actions apply only when the matching tool is connected
 | `deploy-checklist` | Release diff, PR approvals, build and test status, metric baselines | Sets up a post-deploy metric watch | [`skills/deploy-checklist/SKILL.md:If Connectors Available`] |
 | `incident-response` | Alert details and metrics | Creates or updates incidents, pages on-call responders, posts status updates, creates a war room channel | [`skills/incident-response/SKILL.md:If Connectors Available`] |
 | `standup` | Commits, PRs, ticket changes, sprint items, chat discussions | None listed | [`skills/standup/SKILL.md:If Connectors Available`] |
+| `setup` | Git remote, branch and email; the local config and settings files | Writes `.gitignore`, `.t2pr.json` and `.claude/settings.local.json` in the target repository; never writes a real token | [`skills/setup/SKILL.md`, `scripts/setup.js`] |
+| `doctor` | Local files and git; two requests to Atlassian (tenant lookup, one authenticated call) and, on a GitHub project, one `gh` call | Writes nothing | [`skills/doctor/SKILL.md`, `scripts/doctor.js`] |
 | `start` | One Jira Cloud ticket (no comments), the git remote and, on GitHub, existing PRs | Pushes a new branch `t2pr/<KEY>` and opens a draft PR or merge request; writes nothing to Jira | [`skills/start/SKILL.md`, `scripts/jira-fetch.js`, `scripts/publish.js`] |
 
 The other skills list no external reads or writes.

@@ -23,6 +23,17 @@ Recommended on the git host:
 - Branch protection on the default branch: require review, block direct and forced pushes.
 - No sensitive CI secrets or deploys for `t2pr/*` branches.
 
+## Quick path
+
+1. Install the plugin (step 1 below).
+2. Run `/t2pr:setup`. It asks a few questions and writes `.t2pr.json`, the `.gitignore` entries and `.claude/settings.local.json`, with a placeholder where the token goes.
+3. Create the Jira token (step 4) and paste it over `REPLACE_WITH_YOUR_JIRA_API_TOKEN` in `.claude/settings.local.json`. Never paste it into chat.
+4. Restart Claude Code: the `env` block is read when a session starts.
+5. Run `/t2pr:doctor`. It is read-only and checks the files, the ignore rules, the token and one live Jira request.
+6. Run `/t2pr:start <KEY>`.
+
+The numbered steps below are the manual equivalent of steps 2 and 3, kept as reference.
+
 ## 1. Install the plugin
 
 Run these in the target project. Replace the path with the folder that holds this plugin.
@@ -113,7 +124,7 @@ Create `.claude/settings.local.json` in the project. If the install step already
 {
   "env": {
     "T2PR_JIRA_EMAIL": "you@example.com",
-    "T2PR_JIRA_TOKEN": "paste-the-token-here"
+    "T2PR_JIRA_TOKEN": "REPLACE_WITH_YOUR_JIRA_API_TOKEN"
   },
   "permissions": {
     "allow": [
@@ -158,9 +169,17 @@ Run on a throwaway repository and a test Jira project, once on GitHub and once o
 - [ ] A direct `git push` during the run is blocked, including in auto mode.
 - [ ] Two projects with different sites and emails each read their own ticket.
 - [ ] Claude does not start the command when a ticket key is only mentioned.
+- [ ] `/t2pr:setup` from a clean repo; re-run on a configured repo; `/t2pr:doctor` with the placeholder, then after pasting a real token and restarting, and with an expired token.
+- [ ] Claude Code does not prompt (or the prompt is acceptable) when `setup.js` writes `.claude/settings.local.json`.
+- [ ] The heredoc call in `skills/setup/SKILL.md` matches its `allowed-tools`.
+- [ ] Claude does not start `/t2pr:setup` or `/t2pr:doctor` when they are only mentioned.
 
 ## Not yet verified
 
+- The live-check endpoint of `/t2pr:doctor` (`liveCheckPath` in `scripts/lib/jira.js`, a project-scoped `/rest/api/2/search`): whether a `read:jira-work` scoped token can call it, or whether `/search/jql` is needed. Until tried with a real token, an unclear 403 or 404 is reported as "not verified".
+- That the `env` block in `.claude/settings.local.json` is read only when a session starts (setup and doctor tell the user to restart).
+- Whether Claude Code prompts when `setup.js` writes `.claude/settings.local.json`; if it spoils the flow, a terminal-only setup script is the fallback.
+- Whether Atlassian scoped tokens always start with `ATATT`.
 - A real scoped Jira token: that `read:jira-work` is enough, and that REST API version 2 returns the description, environment and steps field as plain text.
 - GitLab: that your version accepts the merge request push options and prints the merge request address.
 - An interactive session. The hook was tested in headless sessions only.

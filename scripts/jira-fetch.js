@@ -21,9 +21,10 @@ const {
   loadConfig,
   isBugType,
   assertOriginMatches,
+  PLACEHOLDER_TOKEN,
 } = require('./lib/config');
+const { JiraFailure, scrubber, getJson, cloudIdFor, authHeaders } = require('./lib/jira');
 
-const TIMEOUT_MS = 30000;
 const MAX_FIELD_LENGTH = 30000;
 
 class Failure extends Error {
@@ -33,59 +34,19 @@ class Failure extends Error {
   }
 }
 
-// Removes the token, raw and as sent in the Authorization header, from a string.
-function scrubber(env) {
-  const token = env.T2PR_JIRA_TOKEN;
-  if (!token) return (text) => text;
-  const basic = Buffer.from(`${env.T2PR_JIRA_EMAIL || ''}:${token}`).toString('base64');
-  // The last form is the token as it looks inside a quoted JSON string.
-  const secrets = [basic, token, JSON.stringify(token).slice(1, -1)];
-  return (text) => secrets.reduce((result, secret) => result.split(secret).join('[redacted]'), text);
-}
-
 function credentials(env) {
   const names = ['T2PR_JIRA_EMAIL', 'T2PR_JIRA_TOKEN'];
   const missing = names.filter((name) => !String(env[name] || '').trim());
   if (missing.length > 0) {
     throw new Failure(2, `missing ${missing.join(' and ')}: set under env in .claude/settings.local.json`);
   }
+  if (String(env.T2PR_JIRA_TOKEN).trim() === PLACEHOLDER_TOKEN) {
+    throw new Failure(2, 'T2PR_JIRA_TOKEN is still the setup placeholder: replace it in .claude/settings.local.json and start a new session');
+  }
   return { email: env.T2PR_JIRA_EMAIL, token: env.T2PR_JIRA_TOKEN };
 }
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-
-// One GET that must answer 200 with a JSON object. No message quotes the
-// response or an exception text, since either may echo the credentials.
-async function getJson(deps, url, headers, what) {
-  let response;
-  try {
-    response = await deps.request(url, { headers, timeoutMs: TIMEOUT_MS });
-  } catch (error) {
-    if (error && error.code === 'ETIMEDOUT') {
-      throw new Failure(6, `${what}: the request timed out`);
-    }
-    const code = error && /^[A-Z][A-Z0-9_]*$/.test(error.code) ? ` (${error.code})` : '';
-    throw new Failure(6, `${what}: network error${code}`);
-  }
-  const { status, body } = response;
-  if (status >= 300 && status < 400) {
-    throw new Failure(3, `${what}: Jira answered with a redirect (HTTP ${status}), which is not followed`);
-  }
-  if (status === 408 || status === 429 || status >= 500) {
-    throw new Failure(6, `${what}: Jira is unavailable or limiting requests (HTTP ${status})`);
-  }
-  if (status >= 400) {
-    throw new Failure(3, `${what}: Jira refused the request or did not find it (HTTP ${status})`);
-  }
-  let parsed;
-  try {
-    parsed = status === 200 ? JSON.parse(body) : undefined;
-  } catch {
-    // Reported below.
-  }
-  if (!isObject(parsed)) throw new Failure(6, `${what}: unreadable response (HTTP ${status})`);
-  return parsed;
-}
 
 // Cuts to the limit without leaving half of a surrogate pair.
 function cut(text) {
@@ -105,27 +66,14 @@ async function fetchTicket(argv, deps, scrub) {
   assertKeyInProject(key, config.projectKey);
   const site = config.jiraSite;
 
-  // No credentials here: this request only finds the cloud id.
-  const tenant = await getJson(
-    deps,
-    `https://${site}/_edge/tenant_info`,
-    { Accept: 'application/json' },
-    `reading the cloud id of ${site}`,
-  );
-  // It becomes part of the address that receives the token.
-  if (typeof tenant.cloudId !== 'string' || !/^[A-Za-z0-9-]+$/.test(tenant.cloudId)) {
-    throw new Failure(6, `reading the cloud id of ${site}: unreadable response (no cloudId)`);
-  }
+  const cloudId = await cloudIdFor(deps, site);
 
   const names = ['issuetype', 'summary', 'description', 'environment'];
   if (config.stepsField) names.push(config.stepsField);
   const issue = await getJson(
     deps,
-    `https://api.atlassian.com/ex/jira/${tenant.cloudId}/rest/api/2/issue/${key}?fields=${names.join(',')}`,
-    {
-      Accept: 'application/json',
-      Authorization: `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`,
-    },
+    `https://api.atlassian.com/ex/jira/${cloudId}/rest/api/2/issue/${key}?fields=${names.join(',')}`,
+    authHeaders(email, token),
     `reading ${key} from ${site}`,
   );
   // A moved issue answers to its old key with its new one.
@@ -183,6 +131,10 @@ async function run(argv, deps) {
     let reason = 'unexpected error';
     if (error instanceof Failure) {
       exitCode = error.exitCode;
+      reason = error.message;
+    } else if (error instanceof JiraFailure) {
+      // A refusal or a redirect is final; anything else may pass.
+      exitCode = error.kind === 'refused' || error.kind === 'redirect' ? 3 : 6;
       reason = error.message;
     } else if (error instanceof T2prError) {
       exitCode = error.code === 'key-mismatch' ? 4 : 2;

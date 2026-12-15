@@ -1,0 +1,449 @@
+'use strict';
+
+/*
+ * Named checks shared by preflight.js (the GATING subset) and doctor.js (ALL).
+ * Spec: docs/designs/t2pr-setup-doctor.md, "Shared checks".
+ *
+ * Exports
+ *
+ *   ALL, GATING -> arrays of { id, label?, run(ctx) }
+ *     label is what preflight prints under "not checked:" when the check is
+ *     skipped. GATING is a subset of ALL, in preflight's order.
+ *
+ *   runChecks(list, ctx) -> Promise<results>, runChecksSync(list, ctx) -> results
+ *     (the sync form is for GATING, whose checks make no request)
+ *     Runs each check in order and never stops at a failure. A check that
+ *     throws is reported as a failed "unexpected error". Each result is
+ *     { id, label, status, detail, fix, failures }; status is ok, fail, warn
+ *     or skipped; failures lists every problem of a failed check.
+ *
+ *   makeContext(deps, options) -> ctx
+ *     options: argv (list or undefined), fetch (default true), network
+ *     (default true; false skips gh and the live Jira check).
+ *
+ *   readSettings(deps, root) -> { state: 'absent' | 'unparseable' | 'ok', data?, text? }
+ *   tokenState(deps, root) -> 'placeholder' | 'differs' | 'match' | 'unset' | 'absent'
+ *   allowRuleProblem(command) -> reason text, or null when a rule may be written
+ *
+ * No result ever holds the email, the token or a response body.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const {
+  T2prError,
+  normalizeIssueKey,
+  assertKeyInProject,
+  loadConfig,
+  assertOriginMatches,
+  PLACEHOLDER_TOKEN,
+  SETTINGS_FILE,
+  CONFIG_FILE,
+  oneLine,
+  canonical,
+  stripBom,
+} = require('./config');
+const { findBlocked, programName } = require('../guard');
+const { liveCheck } = require('./jira');
+
+const PLACEHOLDER_FAILURE = `T2PR_JIRA_TOKEN is still the setup placeholder (replace it, then start a new session)`;
+
+// ---------------------------------------------------------------- helpers
+
+const ok = (id, detail = 'ok') => ({ id, status: 'ok', detail });
+const fail = (id, detail, fix, failures) => ({ id, status: 'fail', detail, fix, failures: failures || [detail] });
+const warn = (id, detail, fix) => ({ id, status: 'warn', detail, fix });
+const skipped = (id, detail = 'skipped because an earlier check failed') => ({ id, status: 'skipped', detail });
+
+const sessionValue = (ctx, name) => String(ctx.deps.env[name] || '').trim();
+const git = (ctx, args, cwd = ctx.deps.cwd) => ctx.deps.exec('git', args, { cwd });
+const gitDetail = (result) => oneLine(result.stderr) || `exit code ${result.code}`;
+const passed = (ctx, id) => ctx.results[id] && ctx.results[id].status === 'ok';
+
+function makeContext(deps, options = {}) {
+  return {
+    deps,
+    argv: options.argv,
+    fetch: options.fetch !== false,
+    network: options.network !== false,
+    results: {},
+    key: undefined,
+    config: undefined,
+    root: undefined,
+  };
+}
+
+function readSettings(deps, root) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(root, SETTINGS_FILE), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return { state: 'absent' };
+    return { state: 'unparseable', text: undefined };
+  }
+  try {
+    const data = JSON.parse(stripBom(text));
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) return { state: 'unparseable', text };
+    return { state: 'ok', data, text };
+  } catch {
+    return { state: 'unparseable', text };
+  }
+}
+
+// Compares by equality; the value itself never leaves this function.
+function tokenState(deps, root) {
+  const settings = readSettings(deps, root);
+  if (settings.state === 'absent') return 'absent';
+  if (settings.state !== 'ok') return 'unparseable';
+  const env = settings.data.env;
+  const value = env && typeof env === 'object' && typeof env.T2PR_JIRA_TOKEN === 'string' ? env.T2PR_JIRA_TOKEN.trim() : '';
+  if (value === '') return 'unset';
+  if (value === PLACEHOLDER_TOKEN) return 'placeholder';
+  return value === String(deps.env.T2PR_JIRA_TOKEN || '').trim() ? 'match' : 'differs';
+}
+
+const INLINE_CODE = [
+  [new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish']), /^-[a-z]*c/i],
+  [new Set(['powershell', 'pwsh']), /^-(c|command|encodedcommand|e|ec)$/i],
+  [new Set(['cmd']), /^\/[ckr]$/i],
+  [new Set(['node', 'nodejs', 'deno', 'bun']), /^(-e|--eval|-p|--print|eval)$/],
+  [new Set(['python', 'python3', 'py', 'perl', 'ruby']), /^-[a-z]*[ce]/],
+];
+
+// Why setup would not write an allow rule for this command, or null.
+function allowRuleProblem(command) {
+  if (/[*()\n\r;|&<>`$]/.test(command)) {
+    return 'it contains a wildcard, parenthesis, line break, ;, &, |, <, >, ` or $';
+  }
+  const words = command.trim().split(/\s+/);
+  const program = programName(words[0] || '');
+  if (program === 'npx') return 'npx runs code that is not in the project';
+  for (const [names, flag] of INLINE_CODE) {
+    if (names.has(program) && words.slice(1).some((word) => flag.test(word))) {
+      return `${program} would run inline code`;
+    }
+  }
+  const blocked = findBlocked(command, 'bash') || findBlocked(command, 'ps');
+  if (blocked) return `the start guard blocks "${blocked}"`;
+  return null;
+}
+
+// ---------------------------------------------------------------- checks
+
+function keyArgument(ctx) {
+  const { argv } = ctx;
+  if (argv === undefined) return skipped('key-argument', 'no key given');
+  try {
+    if (argv.length !== 1) {
+      throw new T2prError('invalid-key', `expected one issue key such as APP-12, got ${argv.length} arguments`);
+    }
+    ctx.key = normalizeIssueKey(argv[0]);
+    return ok('key-argument');
+  } catch (error) {
+    return fail('key-argument', oneLine(error.message), 'pass one issue key such as APP-12');
+  }
+}
+
+function credential(id, name) {
+  return (ctx) => {
+    const value = sessionValue(ctx, name);
+    if (value === '') {
+      return fail(
+        id,
+        `${name} is missing (set it under "env" in ${SETTINGS_FILE})`,
+        `add ${name} under "env" in ${SETTINGS_FILE}, then start a new session`,
+      );
+    }
+    if (name === 'T2PR_JIRA_TOKEN' && value === PLACEHOLDER_TOKEN) {
+      return fail(
+        id,
+        PLACEHOLDER_FAILURE,
+        `replace the placeholder at env.T2PR_JIRA_TOKEN in ${SETTINGS_FILE} with your token, then restart Claude Code`,
+      );
+    }
+    return ok(id, 'set');
+  };
+}
+
+function gitCheck(ctx) {
+  const result = git(ctx, ['--version']);
+  if (result.code === 127) return fail('git', 'git is not installed or not on PATH', 'install git');
+  if (result.code !== 0) return fail('git', `git does not run: ${gitDetail(result)}`, 'repair the git install');
+  return ok('git', oneLine(result.stdout));
+}
+
+function configCheck(ctx) {
+  if (!passed(ctx, 'git')) return skipped('config');
+  try {
+    ctx.config = loadConfig(ctx.deps, { fetch: ctx.fetch });
+    return ok('config', `${ctx.config.projectKey} on ${ctx.config.jiraSite}`);
+  } catch (error) {
+    if (!(error instanceof T2prError)) throw error;
+    const failures = error.failures.map((text) => (error.code === 'config-invalid' ? `${CONFIG_FILE}: ${text}` : text));
+    return fail('config', failures.join('; '), `run /t2pr:setup, or fix ${CONFIG_FILE}`, failures);
+  }
+}
+
+function repoRoot(ctx) {
+  if (!passed(ctx, 'git')) return skipped('repo-root');
+  const result = git(ctx, ['rev-parse', '--show-toplevel']);
+  if (result.code !== 0) {
+    const detail = `not in a git work tree: ${gitDetail(result)}`;
+    return fail('repo-root', detail, 'run from inside the repository');
+  }
+  ctx.root = result.stdout.replace(/\r?\n$/, '');
+  return ok('repo-root', ctx.root);
+}
+
+function atRoot(ctx) {
+  if (ctx.root === undefined) return skipped('at-root');
+  // From a subfolder, the worktree would be outside the working directory
+  // and Claude Code would ask for permission to use it.
+  if (canonical(ctx.deps.cwd) !== canonical(ctx.root)) {
+    return fail('at-root', `not at the repository root: start the session in ${ctx.root}`, `start Claude Code in ${ctx.root}`);
+  }
+  return ok('at-root');
+}
+
+function ignoreCheck(id, label, paths) {
+  return (ctx) => {
+    if (ctx.root === undefined) return skipped(id);
+    const name = ctx.key || 'KEY';
+    // git does not report a committed file as ignored, so that fails too.
+    for (const file of paths(name)) {
+      const result = git(ctx, ['check-ignore', '-q', '--', file], ctx.root);
+      if (result.code === 1) {
+        return fail(
+          id,
+          `${label} is not ignored by git (add it to .gitignore; if it is committed, untrack it)`,
+          'run /t2pr:setup, or add it to .gitignore and run git rm --cached on it if it is committed',
+        );
+      }
+      if (result.code !== 0) {
+        return fail(id, `cannot check whether ${label} is ignored: ${gitDetail(result)}`, 'check that git works in this folder');
+      }
+    }
+    return ok(id);
+  };
+}
+
+function tracked(ctx) {
+  if (ctx.root === undefined) return skipped('tracked');
+  const names = [];
+  for (const file of [CONFIG_FILE, SETTINGS_FILE]) {
+    if (git(ctx, ['ls-files', '--error-unmatch', '--', file], ctx.root).code === 0) names.push(file);
+  }
+  if (names.length === 0) return ok('tracked');
+  return fail('tracked', `committed to git: ${names.join(', ')}`, `run git rm --cached ${names.join(' ')}, then commit`);
+}
+
+function originCheck(ctx) {
+  if (ctx.config === undefined) return skipped('origin');
+  try {
+    assertOriginMatches(ctx.deps, ctx.config.gitRemote);
+    return ok('origin');
+  } catch (error) {
+    if (!(error instanceof T2prError)) throw error;
+    return fail('origin', error.failures.join('; '), `make origin equal gitRemote in ${CONFIG_FILE}`, error.failures);
+  }
+}
+
+function keyPrefix(ctx) {
+  if (ctx.argv === undefined) return skipped('key-prefix', 'no key given');
+  if (ctx.config === undefined || ctx.key === undefined) return skipped('key-prefix');
+  try {
+    assertKeyInProject(ctx.key, ctx.config.projectKey);
+    return ok('key-prefix');
+  } catch (error) {
+    if (!(error instanceof T2prError)) throw error;
+    return fail('key-prefix', error.message, `use a key of project ${ctx.config.projectKey}`);
+  }
+}
+
+function ghCheck(ctx) {
+  if (ctx.config === undefined || ctx.config.gitHost !== 'github') return skipped('gh', 'GitHub projects only');
+  if (!ctx.network) return skipped('gh', 'skipped by --no-network');
+  const result = ctx.deps.exec('gh', ['repo', 'view', '--json', 'nameWithOwner'], { cwd: ctx.deps.cwd });
+  if (result.code === 127) return fail('gh', 'gh is not installed or not on PATH', 'install gh and run gh auth login');
+  if (result.code !== 0) {
+    return fail('gh', `gh repo view cannot read the repository: ${gitDetail(result)}`, 'run gh auth status, and gh auth switch if needed');
+  }
+  return ok('gh');
+}
+
+function nodeVersion(ctx) {
+  const major = Number(String(ctx.deps.nodeVersion || process.versions.node).split('.')[0]);
+  if (major >= 18) return ok('node-version', `node ${major}`);
+  return fail('node-version', `Node ${major} is too old`, 'install Node.js 18 or later');
+}
+
+function tokenStateCheck(ctx) {
+  if (ctx.root === undefined) return skipped('token-state');
+  const state = tokenState(ctx.deps, ctx.root);
+  const result = describeTokenState(state);
+  result.state = state;
+  return result;
+}
+
+function describeTokenState(state) {
+  const file = `env.T2PR_JIRA_TOKEN in ${SETTINGS_FILE}`;
+  switch (state) {
+    case 'placeholder':
+      return fail('token-state', `${SETTINGS_FILE} still holds the placeholder`, `replace the placeholder at ${file} with your token, then restart Claude Code`);
+    case 'differs':
+      return warn('token-state', `${SETTINGS_FILE} holds a different token than this session`, 'restart Claude Code');
+    case 'match':
+      return ok('token-state', 'the settings file matches this session');
+    case 'unparseable':
+      return fail('token-state', `${SETTINGS_FILE} is not valid JSON`, 'fix the file by hand');
+    case 'absent':
+      return warn('token-state', `${SETTINGS_FILE} does not exist`, 'run /t2pr:setup');
+    default:
+      return warn('token-state', `${file} is not set`, 'run /t2pr:setup, then paste your token');
+  }
+}
+
+function allowRules(ctx) {
+  if (ctx.root === undefined || ctx.config === undefined) return skipped('allow-rules');
+  const settings = readSettings(ctx.deps, ctx.root);
+  const env = settings.state === 'ok' ? settings.data.permissions : undefined;
+  const allow = env && Array.isArray(env.allow) ? env.allow : [];
+  const problems = [];
+  for (const [name, command] of [['setupCommand', ctx.config.setupCommand], ['testCommand', ctx.config.testCommand]]) {
+    if (command === null) continue;
+    const reason = allowRuleProblem(command);
+    if (reason) problems.push(`${name}: not written by setup because ${reason}`);
+    else if (!allow.includes(`Bash(${command})`)) problems.push(`${name}: no allow rule "Bash(${command})"`);
+  }
+  if (problems.length === 0) return ok('allow-rules');
+  return warn('allow-rules', problems.join('; '), 'run /t2pr:setup, or add the rule to permissions.allow by hand');
+}
+
+function pushRule(ctx) {
+  if (ctx.root === undefined) return skipped('push-rule');
+  const settings = readSettings(ctx.deps, ctx.root);
+  const permissions = settings.state === 'ok' ? settings.data.permissions : undefined;
+  const allow = permissions && Array.isArray(permissions.allow) ? permissions.allow : [];
+  const bad = allow.filter((rule) => typeof rule === 'string' && /^Bash\(\s*git\s+push\b/.test(rule));
+  if (bad.length === 0) return ok('push-rule');
+  return warn('push-rule', 'permissions.allow has a git push rule', 'remove it: publish.js is the only way /t2pr:start pushes');
+}
+
+function worktrees(ctx) {
+  if (!passed(ctx, 'git') || ctx.root === undefined) return skipped('worktrees');
+  const result = git(ctx, ['worktree', 'list', '--porcelain'], ctx.root);
+  if (result.code !== 0) return skipped('worktrees', 'git worktree list failed');
+  const found = [...result.stdout.matchAll(/^branch refs\/heads\/(t2pr\/.+?)\r?$/gm)].map((m) => m[1]);
+  if (found.length === 0) return ok('worktrees');
+  return warn('worktrees', `leftover worktrees: ${found.join(', ')}`, 'remove each with git worktree remove --force <path> and git branch -D <branch>');
+}
+
+async function liveJira(ctx) {
+  const needed = ['config', 'email', 'token', 'origin'];
+  if (needed.some((id) => !passed(ctx, id))) return skipped('live-jira');
+  if (!ctx.network) return skipped('live-jira', 'skipped by --no-network');
+  const state = ctx.results['token-state'] && ctx.results['token-state'].state;
+  if (state === 'differs') {
+    const result = skipped('live-jira', 'the settings file holds a different token than this session');
+    result.fix = 'restart Claude Code';
+    return result;
+  }
+  const { outcome, detail } = await liveCheck(ctx.deps, ctx.config, sessionValue(ctx, 'T2PR_JIRA_EMAIL'), sessionValue(ctx, 'T2PR_JIRA_TOKEN'));
+  switch (outcome) {
+    case 'ok':
+      return ok('live-jira', detail);
+    case 'bad-credentials':
+      return fail('live-jira', detail, 'check T2PR_JIRA_EMAIL, create a new token if it expired, then restart Claude Code');
+    case 'wrong-site':
+      return fail('live-jira', detail, `fix jiraSite in ${CONFIG_FILE}`);
+    case 'no-permission':
+    case 'project-not-visible':
+      return warn('live-jira', detail, 'check that the token has the read:jira-work scope and the account can browse the project');
+    default: {
+      const result = warn('live-jira', detail, 'try again later');
+      result.couldNotCheck = true;
+      return result;
+    }
+  }
+}
+
+const KEY_ARGUMENT = { id: 'key-argument', run: keyArgument };
+const EMAIL = { id: 'email', run: credential('email', 'T2PR_JIRA_EMAIL') };
+const TOKEN = { id: 'token', run: credential('token', 'T2PR_JIRA_TOKEN') };
+const GIT = { id: 'git', run: gitCheck };
+const CONFIG = { id: 'config', label: '.t2pr.json', run: configCheck };
+const REPO_ROOT = { id: 'repo-root', label: 'ignored paths', run: repoRoot };
+const AT_ROOT = { id: 'at-root', run: atRoot };
+const IGNORE_CONFIG = { id: 'ignore-config', run: ignoreCheck('ignore-config', '.t2pr.json', () => ['.t2pr.json']) };
+const IGNORE_RUNS = {
+  id: 'ignore-runs',
+  run: ignoreCheck('ignore-runs', '.t2pr/', (name) => [`.t2pr/runs/${name}.md`, `.t2pr/worktrees/${name}`]),
+};
+const IGNORE_SETTINGS = { id: 'ignore-settings', run: ignoreCheck('ignore-settings', SETTINGS_FILE, () => [SETTINGS_FILE]) };
+const ORIGIN = { id: 'origin', label: 'origin address', run: originCheck };
+const KEY_PREFIX = { id: 'key-prefix', label: 'key prefix', run: keyPrefix };
+const GH = { id: 'gh', label: 'gh (GitHub only)', run: ghCheck };
+
+// preflight's order, and the labels it prints under "not checked".
+const GATING = [
+  KEY_ARGUMENT, EMAIL, TOKEN, GIT, CONFIG, REPO_ROOT, AT_ROOT,
+  IGNORE_CONFIG, IGNORE_RUNS, IGNORE_SETTINGS, ORIGIN, KEY_PREFIX, GH,
+];
+
+const ALL = [
+  { id: 'node-version', run: nodeVersion },
+  ...GATING,
+  { id: 'tracked', run: tracked },
+  { id: 'token-state', run: tokenStateCheck },
+  { id: 'allow-rules', run: allowRules },
+  { id: 'push-rule', run: pushRule },
+  { id: 'worktrees', run: worktrees },
+  { id: 'live-jira', run: liveJira },
+];
+
+function record(ctx, check, result) {
+  result.label = check.label;
+  ctx.results[check.id] = result;
+  return result;
+}
+
+function crashed(check, error) {
+  const detail = `unexpected error: ${oneLine(error && error.message)}`;
+  return fail(check.id, detail, 'report this as a bug', [detail]);
+}
+
+// For lists whose checks are all synchronous (GATING).
+function runChecksSync(list, ctx) {
+  return list.map((check) => {
+    try {
+      return record(ctx, check, check.run(ctx));
+    } catch (error) {
+      return record(ctx, check, crashed(check, error));
+    }
+  });
+}
+
+async function runChecks(list, ctx) {
+  const results = [];
+  for (const check of list) {
+    try {
+      results.push(record(ctx, check, await check.run(ctx)));
+    } catch (error) {
+      results.push(record(ctx, check, crashed(check, error)));
+    }
+  }
+  return results;
+}
+
+module.exports = {
+  ALL,
+  GATING,
+  runChecks,
+  runChecksSync,
+  makeContext,
+  readSettings,
+  tokenState,
+  allowRuleProblem,
+  PLACEHOLDER_FAILURE,
+};
