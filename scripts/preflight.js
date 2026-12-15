@@ -158,6 +158,7 @@ function run(argv, deps) {
       `defaultBranch: ${config.defaultBranch}`,
       `setupCommand: ${config.setupCommand === null ? '(none)' : printable(config.setupCommand)}`,
       `testCommand: ${printable(config.testCommand)}`,
+      `titleTemplate: ${config.titleTemplate}`,
       ...credentials,
     ];
   } else {

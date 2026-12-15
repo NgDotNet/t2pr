@@ -24,7 +24,7 @@ Removing the manual steps also removes checks the user performs without noticing
 *   Each project uses its own Jira Cloud site, login email and API token.
 *   The run reads the description, not the comments. A person adds anything important from the comments to the description before running the command.
 *   For a bug, the skill goes from key to draft PR without asking the user anything. PR review is the only checkpoint. A Claude Code permission prompt can still pause a run (see Permissions).
-*   The skill opens a PR only if a test or command fails before the fix and passes after it. No script checks this, so the reviewer verifies it from the PR body.
+*   The skill opens a PR only if a test or command fails before the fix and passes after it. No script checks this, so the reviewer verifies it from `.t2pr/runs/<KEY>-body.md` (or the PR body, when `prBody` is `"full"`).
 *   The run ends without a PR, and says why, in cases that include these:
     *   Jira refuses the login for the configured site, the key or git remote does not match the configuration, or the repository is not configured.
     *   The ticket does not state or clearly imply what happens, what should happen and how to trigger it.
@@ -118,7 +118,7 @@ Setup requires a scoped, read-only Jira token (not yet verified to work, and no 
 5.  **Publish.** `publish.js` stops if the branch or, on GitHub, a PR exists; there is not exactly one new commit; the commit touches a protected file (CI files, build or install scripts, hooks, dependency files, agent configuration, `.env` and secret files); or the change or PR text contains the Jira token; or, on GitLab, a body line starts with a quick action such as `/merge`. Otherwise it pushes and opens the draft PR. It uses `gh` for GitHub and `git push` options for GitLab.
 6.  **Report.** Every run, stopped or not, ends with the ticket, site, account, step reached, stop reason, commands and results, and what exists locally and on the host. If a stopped run keeps a worktree, the report gives the commands that remove it.
 
-The PR body holds the ticket link, the expected and actual behavior taken from the ticket, the root cause, the check command and its output before and after the fix, test results, and anything assumed or not verified. It summarizes ticket text instead of quoting it.
+The commit message and PR title are one string filled from `titleTemplate` (default `fix: {summary} [{key}]`). `publish.js` stops, before pushing, if the commit subject differs from `--title`. The PR body is empty unless `.t2pr.json` sets `prBody` to `"full"`. The full body is always written to `.t2pr/runs/<KEY>-body.md` and holds the ticket link, the expected and actual behavior taken from the ticket, the root cause, the check command and its output before and after the fix, test results, and anything assumed or not verified. It summarizes ticket text instead of quoting it.
 
 ### What is enforced, and by what
 
@@ -168,7 +168,7 @@ Not tested: an interactive session, a marketplace install, and whether `disable-
 | A push hidden inside another script or behind an unlisted wrapper, or a change to the plugin's scripts, gets past the hook | Branch protection on the git host (recommended, not required) |
 | Every session and subprocess in the project can read the token. An encoded copy of it is not detected | A read-only scope, once verified |
 | Pushing may start CI that holds secrets before anyone reviews the change. New source and test files run there too | Limit the CI secrets available to `t2pr/*` branches |
-| The same session reads the ticket, writes the check and fixes the code, so the check may not match the real bug | The PR body shows expected and actual behavior for the reviewer |
+| The same session reads the ticket, writes the check and fixes the code, so the check may not match the real bug | `.t2pr/runs/<KEY>-body.md` (and the PR body, with `prBody: "full"`) shows expected and actual behavior for the reviewer |
 | A wrong key in the right project passes every check, and ticket status is not read | The PR names the ticket. A bug already fixed should end as "not reproduced" |
 | Nothing checks that the configured login is the one intended for the project | The run shows the site and account |
 | The hook is removed on exit, `/clear` or `/resume`. Until then it blocks direct pushes and connectors | Start a new session after a run. Do not resume a run's conversation |
@@ -224,6 +224,8 @@ These apply to every file below.
 | `bugTypes` | No | Issue type names treated as bugs. Default `["Bug"]`, compared ignoring letter case |
 | `stepsField` | No | Id of the Jira custom field holding steps to reproduce |
 | `extraProtectedPaths` | No | Added to the protected list. Nothing can be removed from it |
+| `titleTemplate` | No | Commit message and PR title. Needs `{summary}` and `{key}`. Default `fix: {summary} [{key}]` |
+| `prBody` | No | `"empty"` (default) or `"full"` |
 
 *   **Credentials**: `T2PR_JIRA_EMAIL` and `T2PR_JIRA_TOKEN`, set under `env` in `.claude/settings.local.json`.
 *   **Local output in the target repository**: worktrees in `.t2pr/worktrees/<KEY>` and reports in `.t2pr/runs/<KEY>.md`. `.t2pr/` must be ignored by git. The PR body is `.t2pr/runs/<KEY>-body.md`. `runs/` and reports are in the main checkout, not the worktree. Exclude `.t2pr/` from the project's test discovery if its test runner searches ignored folders.
@@ -275,7 +277,7 @@ These apply to every file below.
 *   **Why**: the only script that pushes and opens a PR.
 *   **Command**: `node scripts/publish.js --key <KEY> --title <text> --body-file <path>`, run with the worktree as the working directory.
 *   **Settings source**: `config.js`, which reads the local `.t2pr.json` in the main checkout. An edit to that file does affect `publish.js`.
-*   **Stops if**: the current branch is not `t2pr/<KEY>`; `origin` differs from `gitRemote`; the branch exists on the host; on GitHub, `gh pr list --head t2pr/<KEY> --state all --json url` returns a PR; there are uncommitted changes; there is not exactly one commit ahead of the freshly fetched `origin/<defaultBranch>`; a path in `git diff --name-status --no-renames` for that commit is protected; `T2PR_JIRA_TOKEN` is empty; the token appears in any added or changed file, the commit message, the title or the body; the body is empty; or, on GitLab, a body line starts with `/word` (leading spaces included, also inside code blocks), because GitLab runs such lines as quick actions.
+*   **Stops if**: the current branch is not `t2pr/<KEY>`; `origin` differs from `gitRemote`; the branch exists on the host; on GitHub, `gh pr list --head t2pr/<KEY> --state all --json url` returns a PR; there are uncommitted changes; there is not exactly one commit ahead of the freshly fetched `origin/<defaultBranch>`; a path in `git diff --name-status --no-renames` for that commit is protected; `T2PR_JIRA_TOKEN` is empty; the token appears in any added or changed file, the commit message, the title or the body; the body file is empty; the commit subject differs from `--title`; or, on GitLab, when the body is sent, a body line starts with `/word` (leading spaces included, also inside code blocks), because GitLab runs such lines as quick actions.
 *   **Push**: `--force-with-lease=refs/heads/t2pr/<KEY>:`. The expected value is empty, which means create only: the push is refused if the branch exists, so it never overwrites.
 *   **GitHub**: push the new branch, then create a draft PR against `defaultBranch` with `gh`.
 *   **GitLab**: one such push, using merge request options for create, draft, target, title and description. Line breaks in the description are sent as the two characters `\n`. Take the merge request address from the server's push output. If there is none, exit 12 with the branch name.
@@ -331,7 +333,7 @@ These apply to every file below.
     *   Fetch `origin`; stop if branch `t2pr/<KEY>` or its worktree exists locally or on the host; on GitHub, also stop if `gh pr list --head t2pr/<KEY> --state all --json url` returns a PR (on GitLab only the branch is checked); create the worktree; run `setupCommand`; run `testCommand` as the baseline. Record which tests fail in the baseline. If `setupCommand` fails or `testCommand` cannot run, stop: environment not ready.
     *   Write a test that fails because of the bug, or a command if no test fits. Stop if neither can be made to fail.
     *   Diagnose and fix. One attempt is a change to non-test code followed by the new check and all tests. It succeeds when the new check passes and no test that passed in the baseline fails. Stop after three failed attempts.
-    *   Commit as `<KEY>: <short summary>` with the user's git identity. Write the PR body with the contents listed in the Technical Plan. Run `publish.js`.
+    *   Commit with the filled `titleTemplate` as the message, with the user's git identity. Write the PR body with the contents listed in the Technical Plan. Run `publish.js`.
     *   Report with the listed contents, printed and saved to `.t2pr/runs/<KEY>.md`. If this run created a worktree and branch that end with no commits and no changes, remove both, so a rerun is not blocked. If they have changes or commits, keep them and print the commands that remove them: `git worktree remove --force .t2pr/worktrees/<KEY>` and `git branch -D t2pr/<KEY>`. The user runs these.
 
 #### 6. `test/config.test.js`, `test/jira-fetch.test.js`, `test/guard.test.js`, `test/publish.test.js`, `test/preflight.test.js`, `test/helpers.js` (create)

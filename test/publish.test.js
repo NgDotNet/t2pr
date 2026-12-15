@@ -13,16 +13,20 @@ const TOKEN = ENV.T2PR_JIRA_TOKEN;
 const KEY = 'APP-12';
 const BRANCH = `t2pr/${KEY}`;
 const REF = `refs/heads/${BRANCH}`;
-const TITLE = 'APP-12: show the sum';
+const TITLE = 'fix: show the sum [APP-12]';
 const BODY = 'Ticket link.\n\nRoot cause: it\'s "one" item.\n';
 
 /* A repository on branch t2pr/APP-12 with one commit that is ready to publish. */
 function setup(t, options = {}) {
-  const repo = createRepo(options);
+  // Most tests check what is sent, so they run in "full" mode; the default is "empty".
+  const repo = createRepo({
+    ...options,
+    config: options.config === null || typeof options.config === 'string' ? options.config : { prBody: 'full', ...options.config },
+  });
   t.after(repo.cleanup);
   repo.git('checkout', '-b', BRANCH);
   if (options.commit !== false) {
-    repo.commit(options.message || 'APP-12: fix the total', options.changes || { 'src/total.js': 'sum\n' });
+    repo.commit(options.message || TITLE, options.changes || { 'src/total.js': 'sum\n' });
   }
   const bodyFile = path.join(repo.dir, '.t2pr', 'runs', `${KEY}-body.md`);
   repo.write(path.relative(repo.dir, bodyFile), options.body === undefined ? BODY : options.body);
@@ -110,7 +114,7 @@ test('GitHub: pushes the one commit to the new branch and opens a draft', async 
 });
 
 test('works from a real git worktree, with a relative body path', async (t) => {
-  const repo = createRepo();
+  const repo = createRepo({ config: { prBody: 'full' } });
   t.after(repo.cleanup);
   const worktree = path.join(repo.dir, '.t2pr', 'worktrees', KEY);
   repo.git('worktree', 'add', '-b', BRANCH, worktree, 'origin/main');
@@ -121,7 +125,7 @@ test('works from a real git worktree, with a relative body path', async (t) => {
   };
   fs.writeFileSync(path.join(worktree, 'fix.js'), 'fixed\n');
   git('add', '-A');
-  git('commit', '-m', 'APP-12: fix');
+  git('commit', '-m', TITLE);
   repo.write(`.t2pr/runs/${KEY}-body.md`, BODY);
 
   const result = await publish(
@@ -387,7 +391,7 @@ test('stops when the token is in an added or changed file', async (t) => {
 test('stops when the token is in a path, the commit, the title or the body', async (t) => {
   await stops(setup(t, { changes: { [`notes/${TOKEN}.txt`]: 'x' } }), {}, 10, /in a file path/);
   await stops(setup(t, { message: `fix\n\nused ${TOKEN}` }), {}, 10, /in the commit message/);
-  await stops(setup(t), { title: `APP-12: ${TOKEN}` }, 10, /in the title/);
+  await stops(setup(t), { title: `fix: ${TOKEN} [APP-12]` }, 10, /in the title/);
   await stops(setup(t, { body: `curl -u x:${TOKEN}\n` }), {}, 10, /in the body/);
   // A protected path that holds the token is reported without it.
   await stops(setup(t, { changes: { [`${TOKEN}.pem`]: 'x' } }), {}, 10, /protected file: \*\*\*\.pem/);
@@ -426,7 +430,7 @@ test('GitHub: a failed PR keeps the branch and prints the command', async (t) =>
   assert.equal(fixture.repo.originSha(BRANCH), fixture.repo.git('rev-parse', 'HEAD').trim());
   const { branch, command } = JSON.parse(result.out);
   assert.equal(branch, BRANCH);
-  assert.match(command, /^gh pr create --draft --base main --head t2pr\/APP-12 --title 'APP-12: show the sum' --body-file /);
+  assert.match(command, /^gh pr create --draft --base main --head t2pr\/APP-12 --title 'fix: show the sum \[APP-12\]' --body-file /);
   assert.ok(command.includes(`${KEY}-body.md`));
 });
 
@@ -495,6 +499,63 @@ test('GitLab: a server without push options gets nothing', async (t) => {
   const result = await publish(fixture);
   assert.equal(result.code, 11, result.err);
   assert.equal(fixture.repo.originSha(BRANCH), null);
+});
+
+test('stops before pushing when the commit subject differs from the title', async (t) => {
+  await stops(setup(t, { message: 'something else' }), {}, 10, /commit subject differs/);
+  await stops(setup(t), { title: `${TITLE} ` }, 10, /commit subject differs/);
+});
+
+test('GitHub: the default sends an empty body, the body file is still required', async (t) => {
+  const fixture = setup(t, { config: { prBody: 'empty' } });
+  let sentBody;
+  const gh = fakeGh();
+  const spy = (args, options) => {
+    if (args[1] === 'create') sentBody = fs.readFileSync(valueOf(args, '--body-file'), 'utf8');
+    return gh(args, options);
+  };
+  spy.created = gh.created;
+  const result = await publish(fixture, { gh: spy });
+  assert.equal(result.code, 0, result.err);
+  assert.equal(sentBody, '');
+  await stops(setup(t, { config: { prBody: 'empty' }, body: ' \n' }), {}, 10, /body is empty/);
+});
+
+test('empty mode: the token check does not look at the unsent body', async (t) => {
+  const fixture = setup(t, { config: { prBody: 'empty' }, body: `curl -u x:${TOKEN}\n` });
+  const result = await publish(fixture);
+  assert.equal(result.code, 0, result.err);
+});
+
+test('empty mode: the recovery command never points at the body file', async (t) => {
+  const fixture = setup(t, { config: { prBody: 'empty' } });
+  const result = await publish(fixture, { gh: fakeGh({ createFails: true }) });
+  assert.equal(result.code, 12, result.err);
+  const { command } = JSON.parse(result.out);
+  assert.match(command, / --body ''/);
+  assert.ok(!command.includes('body.md') && !command.includes('--body-file'));
+});
+
+test('GitLab, empty mode: no description is sent, and a quick action is not checked', async (t) => {
+  const fixture = setup(t, { config: { gitHost: 'gitlab', prBody: 'empty' }, body: 'Fix.\n/merge\n' });
+  const options = gitlabServer(fixture.repo, ['View merge request for t2pr/APP-12:', `  ${MR}`]);
+  const result = await publish(fixture);
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(options(), [
+    'merge_request.create',
+    'merge_request.draft',
+    'merge_request.target=main',
+    `merge_request.title=${TITLE}`,
+  ]);
+});
+
+test('GitLab, empty mode: the recovery command has an empty description', async (t) => {
+  const fixture = setup(t, { config: { gitHost: 'gitlab', prBody: 'empty' } });
+  gitlabServer(fixture.repo, ['To create a merge request for t2pr/APP-12, visit:']);
+  const result = await publish(fixture);
+  assert.equal(result.code, 12, result.err);
+  const { command } = JSON.parse(result.out);
+  assert.ok(command.endsWith(" --description ''"), command);
 });
 
 test('GitLab: stops on a quick action in the body', async (t) => {

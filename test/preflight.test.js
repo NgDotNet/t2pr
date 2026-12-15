@@ -55,6 +55,7 @@ test('success prints the settings the skill needs', (t) => {
       `defaultBranch: ${repo.branch}`,
       'setupCommand: npm ci',
       'testCommand: node --test',
+      'titleTemplate: fix: {summary} [{key}]',
       'T2PR_JIRA_EMAIL: set',
       'T2PR_JIRA_TOKEN: set',
       '',
