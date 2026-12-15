@@ -10,7 +10,7 @@ claude --plugin-dir /path/to/t2pr
 
 ## Skills
 
-Except for `start`, Claude uses these automatically when relevant. You can invoke any of them with a slash command:
+Except for `start`, `setup` and `doctor`, Claude uses these automatically when relevant. You can invoke any of them with a slash command:
 
 | Skill | Command | Description |
 |---|---|---|
@@ -20,6 +20,8 @@ Except for `start`, Claude uses these automatically when relevant. You can invok
 | `deploy-checklist` | `/t2pr:deploy-checklist` | Pre-deployment checklist — tests, approvals, migrations, feature flags, rollback triggers |
 | `documentation` | `/t2pr:documentation` | Write and maintain technical documentation — READMEs, API docs, runbooks, onboarding guides |
 | `incident-response` | `/t2pr:incident-response` | Triage an incident, post status updates, and write a blameless postmortem |
+| `setup` | `/t2pr:setup` | Write the local files `/t2pr:start` needs (`.t2pr.json`, `.gitignore` entries, settings) after a short interview. Never asks for the Jira token |
+| `doctor` | `/t2pr:doctor` | Read-only check that `/t2pr:start` is ready: files, ignore rules, token, git and a live Jira check |
 | `standup` | `/t2pr:standup` | Generate a standup update from your recent activity |
 | `start` | `/t2pr:start <JIRA-KEY>` | Reproduce and fix a Jira bug, then push a branch and open a draft PR |
 | `system-design` | `/t2pr:system-design` | Design systems and services — requirements, API design, data modeling, scaling |
@@ -35,6 +37,8 @@ Except for `start`, Claude uses these automatically when relevant. You can invok
 ```
 
 Reads the ticket, reproduces the bug in a new worktree, fixes it, runs the tests, then pushes a new branch and opens a draft pull request (GitLab: merge request) for you to review. It stops with a report if the issue is not a bug, the bug cannot be reproduced, or a check fails.
+
+`setup` writes the files, `doctor` answers "is it working?", and `start` does the work. After installing the plugin: run `/t2pr:setup`, paste the Jira token over the placeholder it leaves, restart Claude Code, run `/t2pr:doctor`, then `/t2pr:start`.
 
 Unlike the other skills, `start`:
 
@@ -95,7 +99,7 @@ Get a deployment checklist customized to your service and what's changing.
 
 ## Standalone + Supercharged
 
-Every skill except `start` works without any integrations. Some can do more with connected tools:
+Every skill except `start`, `setup` and `doctor` works without any integrations. Some can do more with connected tools:
 
 | What You Can Do | Standalone | Supercharged With |
 |-----------------|------------|-------------------|

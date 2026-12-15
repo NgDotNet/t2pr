@@ -98,6 +98,10 @@ guard.js (hook) checks shell and connector calls once start is invoked
 | Component | Role |
 |---|---|
 | `skills/start/SKILL.md` | The steps and stop rules. Sets `disable-model-invocation: true` so only the user can start it, and declares the hook |
+| `skills/setup/SKILL.md`, `scripts/setup.js` | `/t2pr:setup`: writes the local files. See [t2pr-setup-doctor.md](t2pr-setup-doctor.md) |
+| `skills/doctor/SKILL.md`, `scripts/doctor.js` | `/t2pr:doctor`: read-only readiness report, including one live Jira check |
+| `scripts/lib/checks.js` | The named checks shared by `preflight.js` and `doctor.js` |
+| `scripts/lib/jira.js` | Jira transport and the live check, shared by `jira-fetch.js` and `doctor.js` |
 | `scripts/preflight.js` | Checks the configuration, credentials, tools and git remote |
 | `scripts/jira-fetch.js` | Reads one ticket from the configured site |
 | `scripts/guard.js` | Hook that blocks the direct push and merge commands it recognizes, and every connector (MCP) tool |
@@ -164,7 +168,7 @@ Not tested: an interactive session, a marketplace install, and whether `disable-
 | Risk or limit | What reduces it |
 |---|---|
 | One session reads the raw ticket and has a shell, the Jira token and the `git` and `gh` credentials. Planted instructions could run commands or send data out | The hook limits only pushes, merges and connectors. Accepted by author |
-| A run misled by ticket text could edit the local `.t2pr.json`, for example to drop an extra protected path or change the test command | The skill instructs Claude never to edit it. The built-in protected list and the `origin` address check still apply, though the latter compares against that file. Accepted by author |
+| A run misled by ticket text could edit the local `.t2pr.json`, for example to drop an extra protected path or change the test command | The skill instructs Claude never to edit it during a start run; only `/t2pr:setup`, typed by the user, writes it. The built-in protected list and the `origin` address check still apply, though the latter compares against that file. Accepted by author |
 | A push hidden inside another script or behind an unlisted wrapper, or a change to the plugin's scripts, gets past the hook | Branch protection on the git host (recommended, not required) |
 | Every session and subprocess in the project can read the token. An encoded copy of it is not detected | A read-only scope, once verified |
 | Pushing may start CI that holds secrets before anyone reviews the change. New source and test files run there too | Limit the CI secrets available to `t2pr/*` branches |

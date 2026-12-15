@@ -458,3 +458,20 @@ test('origin hooks and push options work, for GitLab publish tests', (t) => {
   assert.deepStrictEqual(repo.originBranches().sort(), ['main', 't2pr/APP-12']);
   assert.strictEqual(repo.originSha('nope'), null);
 });
+
+test('loadConfig with fetch: false does not fetch', (t) => {
+  const repo = repoFor(t);
+  const deps = fakeDeps({ cwd: repo.dir });
+  config.loadConfig(deps, { fetch: false });
+  assert.deepStrictEqual(deps.calls.map((call) => call.args), [['worktree', 'list', '--porcelain']]);
+});
+
+test('the setup and doctor exports exist, and stripBom strips a BOM', () => {
+  assert.strictEqual(config.stripBom('\uFEFF{}'), '{}');
+  assert.strictEqual(config.stripBom('{}'), '{}');
+  assert.strictEqual(config.PLACEHOLDER_TOKEN, 'REPLACE_WITH_YOUR_JIRA_API_TOKEN');
+  assert.deepStrictEqual([...config.IGNORE_ENTRIES], ['.t2pr.json', '.t2pr/', '.claude/settings.local.json']);
+  for (const name of ['CONFIG_FILE', 'SETTINGS_FILE', 'redact', 'oneLine', 'mainCheckout', 'canonical', 'FIELDS']) {
+    assert.ok(config[name] !== undefined, name);
+  }
+});

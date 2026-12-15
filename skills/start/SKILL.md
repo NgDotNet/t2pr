@@ -67,9 +67,9 @@ Take one Jira bug to a draft pull request (GitLab: merge request). The argument 
 2. Run `node --version`. Stop if Node is missing or older than 18.
 3. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/preflight.js" KEY`.
 4. Run `git rev-parse --show-toplevel` to get `ROOT`.
-5. If preflight did not exit 0, stop and report every failure it listed.
+5. If preflight did not exit 0, stop and report every failure it listed. Tell the user that `/t2pr:doctor` gives a full report.
 
-Take `site`, `gitHost`, `defaultBranch`, `setupCommand`, `testCommand` and `titleTemplate` from preflight's output. Never create or edit `.t2pr.json`: it sets what this run may do.
+Take `site`, `gitHost`, `defaultBranch`, `setupCommand`, `testCommand` and `titleTemplate` from preflight's output. A start run never creates or edits `.t2pr.json`: it sets what this run may do. Only `/t2pr:setup`, typed by the user, writes it.
 
 ## 2. Read the ticket
 

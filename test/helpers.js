@@ -29,6 +29,7 @@
  *              env      merged over ENV; an undefined value removes the name
  *              gh       a fakeGh() (default: gh is missing, code 127)
  *              request  a fakeJira() (default: rejects)
+ *              stdin    string returned by deps.readStdin() (default '')
  *              exec     (file, args, {cwd}) -> result, or undefined to fall
  *                       through. Use it to make a git command fail.
  *     Only git really runs, with no global or system configuration. Other
@@ -47,6 +48,9 @@
  *                                     customfield_1: ... } }
  *              tenant   replaces the tenant_info answer
  *              issue    replaces the issue answer
+ *              search   replaces the answer to the live check (doctor); by
+ *                       default 200 { issues: [] } when the Authorization
+ *                       header matches, else 401
  *     A replacement is a response { status, headers, body }, an Error to reject
  *     with, or a function (url, options) returning either.
  *     Extras: calls -> [{ url, headers, timeoutMs }]
@@ -64,6 +68,8 @@ const ENV = Object.freeze({
   T2PR_JIRA_EMAIL: 'dev@example.com',
   T2PR_JIRA_TOKEN: 'test-token-7f3a9c',
 });
+const { liveCheckPath } = require('../scripts/lib/jira');
+
 const SITE = 'example.atlassian.net';
 const CLOUD_ID = 'cloud-123';
 
@@ -257,6 +263,8 @@ function fakeDeps(options = {}) {
       if (file === 'gh' && options.gh) return options.gh(args, { cwd: call.cwd });
       return { code: 127, stdout: '', stderr: `${file}: program not found` };
     },
+    readStdin: () => options.stdin || '',
+    fs: options.fs,
     request:
       options.request ||
       (async (url) => {
@@ -301,6 +309,14 @@ function fakeJira(options = {}) {
     if (parsed.href === `https://${site}/_edge/tenant_info`) {
       if (options.tenant) return replaced(options.tenant, url, requestOptions);
       return jsonResponse(200, { cloudId });
+    }
+
+    const probe = new URL(`https://api.atlassian.com${liveCheckPath('KEY')}`).pathname;
+    if (parsed.origin === 'https://api.atlassian.com' && parsed.pathname === `/ex/jira/${cloudId}${probe}`) {
+      if (options.search) return replaced(options.search, url, requestOptions);
+      const sent = Object.entries(headers).find(([name]) => name.toLowerCase() === 'authorization');
+      if (!sent || sent[1] !== authorization) return jsonResponse(401, { errorMessages: ['Client must be authenticated'] });
+      return jsonResponse(200, { issues: [] });
     }
 
     const prefix = `/ex/jira/${cloudId}/rest/api/2/issue/`;

@@ -489,7 +489,7 @@ function run(argv, deps) {
   return BLOCK;
 }
 
-module.exports = { run };
+module.exports = { run, findBlocked, blockedCommand, programName };
 
 if (require.main === module) {
   // Stays 2 unless the check completes and allows the call.

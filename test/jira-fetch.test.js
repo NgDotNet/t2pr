@@ -329,3 +329,14 @@ describe('jira-fetch', () => {
     assert.match(result.stderr, /not an issue key/);
   });
 });
+
+test('a placeholder token exits 2 and sends no request', async (t) => {
+  const own = createRepo();
+  t.after(own.cleanup);
+  const request = fakeJira({ issues: { 'APP-12': {} } });
+  const deps = fakeDeps({ cwd: own.dir, request, env: { T2PR_JIRA_TOKEN: 'REPLACE_WITH_YOUR_JIRA_API_TOKEN' } });
+
+  assert.equal(await run(['APP-12'], deps), 2);
+  assert.match(deps.err(), /placeholder/);
+  assert.equal(request.calls.length, 0);
+});
