@@ -114,7 +114,7 @@ Every skill except `start`, `setup` and `doctor` works without any integrations.
 
 > If you see unfamiliar placeholders or need to check which tools are connected, see [CONNECTORS.md](CONNECTORS.md).
 
-Connect your tools for a richer experience:
+Connect your tools for a richer experience. Slack, GitHub and Atlassian (Jira and Confluence) are preconfigured; for any other tool, add its MCP server yourself.
 
 | Category | Examples | What It Enables |
 |---|---|---|
@@ -124,6 +124,6 @@ Connect your tools for a richer experience:
 | **Incident management** | PagerDuty, Opsgenie | On-call schedules, incident tracking, paging |
 | **Chat** | Slack, Teams | Team discussions, standup channels |
 | **Knowledge base** | Notion, Confluence | ADRs, runbooks, onboarding docs |
-| **CI/CD** | GitHub Actions, CircleCI, Jenkins | Build, test, and pipeline status (no server preconfigured) |
+| **CI/CD** | GitHub Actions, CircleCI, Jenkins | Build, test, and pipeline status |
 
 See [CONNECTORS.md](CONNECTORS.md) for the full list of supported integrations.
