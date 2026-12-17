@@ -10,13 +10,12 @@
 - Claude uses the skills other than `start` automatically when relevant, based on each skill's `description`. All can be invoked as `/t2pr:<skill>` [`README.md:Skills`, `skills/<name>/SKILL.md:description`].
 - `setup` and `doctor` also run only when the user types them, and neither registers the guard hook [`skills/setup/SKILL.md`, `skills/doctor/SKILL.md`].
 - `start` runs only when the user types it [`skills/start/SKILL.md:disable-model-invocation`]. It works in Claude Code 2.1.295 or later, not in Cowork, and needs per-project setup [`docs/start-setup.md`].
-- External tool servers, all of type `http`: `slack`, `linear`, `asana`, `atlassian`, `notion`, `github`, `pagerduty`, `datadog` [`.mcp.json:mcpServers`].
-- The `datadog` URL uses an `/api/unstable/` path [`.mcp.json:mcpServers.datadog.url`].
+- External tool servers, all of type `http`: `slack`, `atlassian`, `github` [`.mcp.json:mcpServers`].
 - Tool placeholders: `~~chat`, `~~source control`, `~~project tracker`, `~~knowledge base`, `~~monitoring`, `~~incident management`, `~~CI/CD` [`CONNECTORS.md:Connectors for this plugin`].
 
 ### Invariants
 - Connector sections refer to tools by `~~category`, and any server in the category works [`CONNECTORS.md:How tool references work`]. Some skill text still names products: PagerDuty/Opsgenie [`skills/incident-response/SKILL.md:If Connectors Available`] and Slack [`skills/standup/SKILL.md:Tips`].
-- No server is preconfigured for `~~CI/CD` [`CONNECTORS.md:Connectors for this plugin`].
+- No server is preconfigured for `~~monitoring`, `~~incident management` or `~~CI/CD` [`CONNECTORS.md:Connectors for this plugin`].
 - `start` uses no connector [`CONNECTORS.md:Connectors`].
 - `publish.js` is the only script that pushes. It pushes one commit to a new branch and opens a draft, and refuses protected files and the Jira token [`scripts/publish.js`, `scripts/lib/config.js:PROTECTED_PATHS`].
 - `start` settings are read from the local `.t2pr.json` in the main checkout, which git ignores [`scripts/lib/config.js:loadConfig`].
@@ -74,7 +73,7 @@ The other skills list no external reads or writes.
 ## System Verification
 There is no build and no `package.json`. From the repository root:
 
-- Tests for the scripts: `node --test` [`docs/designs/t2pr-start.md:Verification Plan`]
+- Tests for the scripts: `node --test` [`docs/designs/t2pr-start.md:Verification Plan`]. CI runs them on Linux and Windows for pull requests and pushes to `master` [`.github/workflows/test.yml`]
 - Plugin manifest: `claude plugin validate .claude-plugin/plugin.json`
 
 Behavior that tests cannot cover has a manual checklist [`docs/start-setup.md:Manual checklist`].

@@ -14,8 +14,8 @@ Plugins are **tool-agnostic** — they describe workflows in terms of categories
 |----------|-------------|-----------------|---------------|
 | Chat | `~~chat` | Slack | Microsoft Teams |
 | Source control | `~~source control` | GitHub | GitLab, Bitbucket |
-| Project tracker | `~~project tracker` | Linear, Asana, Atlassian (Jira/Confluence) | Shortcut, ClickUp |
-| Knowledge base | `~~knowledge base` | Notion | Confluence, Guru, Coda |
-| Monitoring | `~~monitoring` | Datadog | New Relic, Grafana, Splunk |
-| Incident management | `~~incident management` | PagerDuty | Opsgenie, Incident.io, FireHydrant |
+| Project tracker | `~~project tracker` | Atlassian (Jira) | Linear, Asana, Shortcut, ClickUp |
+| Knowledge base | `~~knowledge base` | Atlassian (Confluence) | Notion, Guru, Coda |
+| Monitoring | `~~monitoring` | — | Datadog, New Relic, Grafana, Splunk |
+| Incident management | `~~incident management` | — | PagerDuty, Opsgenie, Incident.io, FireHydrant |
 | CI/CD | `~~CI/CD` | — | CircleCI, GitHub Actions, Jenkins, BuildKite |
