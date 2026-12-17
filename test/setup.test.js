@@ -227,6 +227,21 @@ test('a remote with credentials is refused and not echoed; scp-style SSH is acce
   assert.equal(go(ssh, ['--plan'], answersFor(ssh, { gitRemote: 'git@github.com:example/app.git' })).code, 0);
 });
 
+test('SSH credentials are refused when the user or password contains "@"; a port is accepted', (t) => {
+  for (const remote of ['ssh://me@corp.com:hunter2@git.example.com/app.git', 'ssh://me:p@hunter2@git.example.com/app.git']) {
+    const repo = fresh(t);
+    repo.git('remote', 'set-url', 'origin', remote);
+    const { code, deps } = go(repo, ['--inspect'], '');
+    assert.equal(code, 2, remote);
+    assert.match(deps.err(), /origin has credentials/);
+    assert.ok(!(deps.out() + deps.err()).includes('hunter2'));
+  }
+  const port = fresh(t);
+  port.git('remote', 'set-url', 'origin', 'ssh://git@git.example.com:22/app.git');
+  const good = go(port, ['--inspect'], '');
+  assert.equal(good.code, 0, good.deps.err());
+});
+
 test('allow rules: unsafe commands are skipped, a clean one is written once', (t) => {
   const bad = [
     'git push',
@@ -254,6 +269,17 @@ test('allow rules: unsafe commands are skipped, a clean one is written once', (t
   go(repo, [], answersFor(repo, { replaceExisting: true }));
   go(repo, [], answersFor(repo, { replaceExisting: true }));
   assert.deepEqual(json(repo, '.claude/settings.local.json').permissions.allow, ['Bash(npm ci)', 'Bash(npm test)']);
+});
+
+test('a credential in a command is written to the rule but not printed', (t) => {
+  const repo = fresh(t);
+  const setupCommand = 'npm ci --//npm.example.com/:_authToken=hunter2';
+  const { code, deps } = go(repo, [], answersFor(repo, { setupCommand }));
+
+  assert.equal(code, 0, deps.err());
+  assert.ok(json(repo, '.claude/settings.local.json').permissions.allow.includes(`Bash(${setupCommand})`));
+  assert.match(deps.out(), /allow rule written for setupCommand/);
+  assert.doesNotMatch(deps.out() + deps.err(), /hunter2/);
 });
 
 test('an allow flag for an unset command is refused', (t) => {

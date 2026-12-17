@@ -27,8 +27,8 @@
  *
  *   liveCheck(deps, config, email, token) -> Promise<{ outcome, detail }>
  *     outcome: ok, bad-credentials, no-permission, wrong-site,
- *     project-not-visible or could-not-check. Two requests at most, no retry,
- *     no redirect following. A response body is never returned.
+ *     project-not-found, project-not-visible, query-rejected or
+ *     could-not-check. Two requests at most, no retry, no redirect following. A response body is never returned.
  */
 
 const TIMEOUT_MS = 30000;
@@ -107,11 +107,25 @@ const authHeaders = (email, token) => ({
   Authorization: `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`,
 });
 
+// The key is quoted because JQL rejects a bare reserved word, such as ORDER.
 function liveCheckPath(projectKey) {
-  return `/rest/api/2/search?jql=project=${encodeURIComponent(projectKey)}&maxResults=1&fields=key`;
+  return `/rest/api/2/search/jql?jql=project=${encodeURIComponent(`"${projectKey}"`)}&maxResults=1&fields=key`;
 }
 
 const COULD_NOT_CHECK = 'could not check';
+
+// True when a 400 body is the JQL error for a project that does not exist or
+// that the account cannot browse. A 400 can have other causes.
+function saysProjectUnknown(body, projectKey) {
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  const messages = isObject(parsed) && Array.isArray(parsed.errorMessages) ? parsed.errorMessages : [];
+  return messages.some((text) => String(text).includes(`value '${projectKey}' does not exist for the field 'project'`));
+}
 
 async function liveCheck(deps, config, email, token) {
   let cloudId;
@@ -124,9 +138,16 @@ async function liveCheck(deps, config, email, token) {
     }
     return { outcome: 'could-not-check', detail: `${COULD_NOT_CHECK}: ${error.message}` };
   }
+  // Kept here only to classify a 400: no message or result holds it.
+  let body;
+  const request = async (...args) => {
+    const response = await deps.request(...args);
+    body = response.body;
+    return response;
+  };
   try {
     await getJson(
-      deps,
+      { request },
       `https://api.atlassian.com/ex/jira/${cloudId}${liveCheckPath(config.projectKey)}`,
       authHeaders(email, token),
       `checking access to project ${config.projectKey}`,
@@ -139,6 +160,15 @@ async function liveCheck(deps, config, email, token) {
     }
     if (error.kind === 'refused' && error.status === 403) {
       return { outcome: 'no-permission', detail: 'not verified: scope or permission' };
+    }
+    if (error.kind === 'refused' && error.status === 400) {
+      if (!saysProjectUnknown(body, config.projectKey)) {
+        return { outcome: 'query-rejected', detail: 'not verified: Jira rejected the query (HTTP 400)' };
+      }
+      return {
+        outcome: 'project-not-found',
+        detail: `project ${config.projectKey} does not exist or is not visible to this account`,
+      };
     }
     if (error.kind === 'refused' && error.status === 404) {
       return { outcome: 'project-not-visible', detail: 'not verified: project not visible or endpoint moved' };

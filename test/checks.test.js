@@ -91,4 +91,30 @@ test('allowRuleProblem', () => {
   for (const bad of ['git push', 'npm *', 'a; b', 'a && b', 'a | b', 'a\nb', 'bash -c x', 'node -e 1', 'npx x', '$(x)']) {
     assert.ok(allowRuleProblem(bad), bad);
   }
+  for (const blocked of ['git push', 'npm test && git push', 'bash -c "git push"']) {
+    assert.equal(allowRuleProblem(blocked).blocked, true, blocked);
+  }
+  for (const refused of ['a && b', 'npx x', 'node -e 1']) {
+    assert.equal(allowRuleProblem(refused).blocked, false, refused);
+  }
+  for (const inline of [
+    'node --eval=1', 'node --print=1', 'node -pe 1', 'FOO=1 npx x', 'FOO="a b" npx x', 'FOO=1 BAR=2 node -e 1', '"npx" x',
+    'FOO=a\\ b npx x', 'FOO=a\\ b node -e 1', 'n\\px x', 'env npx x', 'env FOO=1 node -e 1', 'npx.cmd x',
+    'env -S "node -e 1"', 'env -iS "npx x"', 'env --split-string="npx x"', 'eval "npx x"', 'command eval "npx x"',
+    'npm exec x', 'npm --prefix a exec x', 'pnpm dlx x', 'yarn dlx x', 'bunx x', 'bun x y', 'npm exec -- x',
+    "perl -E 'say 1'", 'perl -lne 1', 'perl -0777ne 1', 'ruby -ne 1', "python -Ic 'import os'", 'python3 -c 1',
+    'pwsh -enc AAA', 'pwsh -comm x', 'pwsh --command x', 'powershell /c x', 'pwsh -ec AAA',
+  ]) {
+    const problem = allowRuleProblem(inline);
+    assert.ok(problem, inline);
+    assert.match(problem.reason, /run a package|inline code/, inline);
+  }
+  for (const fine of ['CI=1 npm test', 'FOO="a b" npm test', 'node --test --test-reporter=spec', 'FOO=a\\ b npm test', 'env CI=1 npm test',
+    'npm run eval', 'pnpm exec jest', 'yarn test', 'npm run test -- x', 'python -mcoverage run',
+    'python -E -m pytest', 'ruby -Itest test/a.rb', 'perl -Ilocale t/a.t', 'pwsh -ExecutionPolicy Bypass -File t.ps1', 'env CI=1 cypress run --spec a.js', 'npm test -- -t "uses npx"',
+  ]) {
+    assert.equal(allowRuleProblem(fine), null, fine);
+  }
+  // One quoted argument in Bash; a push only when read as PowerShell.
+  assert.equal(allowRuleProblem('npm test -- -t "blocks \\"a; git push origin\\""').blocked, false);
 });

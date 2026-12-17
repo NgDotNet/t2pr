@@ -359,11 +359,13 @@ function isBugType(typeName, config) {
 
 // ---------------------------------------------------------------- git
 
-// Keeps credentials written into a remote address out of messages.
+// Keeps credentials written into a remote address out of messages. A user name
+// or password may contain "@" or a quote, so each pattern runs to the last "@"
+// before the path or white space.
 function redact(text) {
   return text
-    .replace(/(https?:\/\/)[^/@\s'"]+@/gi, '$1***@')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/[^/:@\s'"]+):[^/@\s'"]+@/gi, '$1:***@');
+    .replace(/(https?:\/\/)[^/\s]+@/gi, '$1***@')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^/:\s]*):[^/\s]+@/gi, '$1:***@');
 }
 
 const oneLine = (text) => redact(String(text)).replace(/\s+/g, ' ').trim().slice(0, 500);

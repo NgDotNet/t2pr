@@ -475,3 +475,21 @@ test('the setup and doctor exports exist, and stripBom strips a BOM', () => {
     assert.ok(config[name] !== undefined, name);
   }
 });
+
+test('redact hides a whole password, also one that contains "@"', () => {
+  const cases = [
+    ['https://user:p@ss@git.example.com/app.git', 'https://***@git.example.com/app.git'],
+    ['https://user:p@s@s@git.example.com/app.git', 'https://***@git.example.com/app.git'],
+    ['ssh://user:p@ss@git.example.com/app.git', 'ssh://user:***@git.example.com/app.git'],
+    ['ssh://me@corp.com:secret@git.example.com/app.git', 'ssh://me@corp.com:***@git.example.com/app.git'],
+    ['ssh://:secret@git.example.com/app.git', 'ssh://:***@git.example.com/app.git'],
+    ['https://a:b@one.example/x, https://c:d@two.example/y', 'https://***@one.example/x, https://***@two.example/y'],
+    ["https://user:p'ass@git.example.com/app.git", 'https://***@git.example.com/app.git'],
+    ['https://user:p"ass@git.example.com/app.git', 'https://***@git.example.com/app.git'],
+    ["ssh://user:p'ass@git.example.com/app.git", 'ssh://user:***@git.example.com/app.git'],
+    ["unable to access 'https://user:pass@git.example.com/app.git/': no", "unable to access 'https://***@git.example.com/app.git/': no"],
+    ['https://git.example.com/@scope/app.git', 'https://git.example.com/@scope/app.git'],
+    ['ssh://git@git.example.com:22/app.git', 'ssh://git@git.example.com:22/app.git'],
+  ];
+  for (const [text, expected] of cases) assert.strictEqual(config.redact(text), expected);
+});
