@@ -422,6 +422,14 @@ function cmdScripts(args, stdin) {
   return stdin;
 }
 
+// The words of the first simple command in Bash text, after quotes and escapes
+// are resolved and keywords, assignments and wrappers are dropped.
+function bashWords(text) {
+  const commands = [];
+  new Scanner(text, 'bash', commands, 0).list(null);
+  return commands.length ? stripPrefixes(commands[0].words, 'bash').rest : [];
+}
+
 // Returns the name of the first blocked command in `text`, or null.
 function findBlocked(text, dialect, depth = 0) {
   const commands = [];
@@ -489,7 +497,7 @@ function run(argv, deps) {
   return BLOCK;
 }
 
-module.exports = { run, findBlocked, blockedCommand, programName };
+module.exports = { run, findBlocked, blockedCommand, programName, bashWords };
 
 if (require.main === module) {
   // Stays 2 unless the check completes and allows the call.

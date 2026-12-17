@@ -12,7 +12,7 @@
  * --no-network skips the GitHub and Jira checks.
  */
 
-const { realDeps } = require('./lib/config');
+const { realDeps, redact } = require('./lib/config');
 const { ALL, runChecks, makeContext } = require('./lib/checks');
 
 const SECRET_NAMES = ['T2PR_JIRA_EMAIL', 'T2PR_JIRA_TOKEN'];
@@ -38,13 +38,14 @@ async function run(argv, deps) {
   else if (couldNot) lines.push('Could not complete every check: try again later');
   else lines.push('Setup looks ready for /t2pr:start');
 
-  // A last guard: a message could repeat a credential.
+  // A last guard: a message could repeat a credential, or hold one in an
+  // address. The exact values go first, while they are still whole.
   let text = `${lines.join('\n')}\n`;
   for (const name of SECRET_NAMES) {
     const value = String(deps.env[name] || '').trim();
     if (value !== '') text = text.split(value).join('***');
   }
-  deps.stdout(text);
+  deps.stdout(redact(text));
   return failed.length > 0 ? 2 : couldNot ? 3 : 0;
 }
 

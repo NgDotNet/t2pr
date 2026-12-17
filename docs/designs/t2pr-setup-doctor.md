@@ -115,8 +115,8 @@ setup output and the doctor report both have to say this plainly.
 ## Open Questions
 
 *   **Live-check endpoint**: Which Jira call can a `read:jira-work` scoped token
-    make? Candidates: `GET /rest/api/2/search?jql=project=<KEY>&maxResults=1&fields=key`
-    (first choice, but Atlassian is moving search to `/search/jql`),
+    make? Candidates: `GET /rest/api/2/search/jql?jql=project="<KEY>"&maxResults=1&fields=key`
+    (first choice; the older `/rest/api/2/search` is removed and answers HTTP 410),
     `/rest/api/2/project/<KEY>` and `/rest/api/2/myself` (both may need other
     scopes). None is verified. Until it is, doctor reports an unclear 403 as
     "not verified", not "invalid". This must be tried with a real scoped token
@@ -274,6 +274,8 @@ issue and also needs the git, `gh` and branch checks.
 | Result | Doctor reports |
 | --- | --- |
 | 200 | ok |
+| 400 on the search, with the JQL error for an unknown project | failure: project does not exist or is not visible to this account |
+| any other 400 on the search | not verified: Jira rejected the query |
 | 401 | email or token is wrong |
 | 403 | missing scope or no permission to browse the project ("not verified" until the endpoint is tried) |
 | 404 on `tenant_info` | `jiraSite` is wrong |
@@ -337,7 +339,10 @@ brainstorm). Limits enforced in code, not in the prompt:
     uses the guard's own command parser (`blockedCommand` and `programName` in
     `scripts/guard.js`, which gain an export), so `git  push`, `git -C x push`,
     `git.exe push` and `bash -c '...'` are refused, as are shells and
-    interpreters that run inline code (`bash -c`, `sh -c`, `node -e`, `npx`).
+    interpreters that run inline code (`bash -c`, `sh -c`, `node -e`, `eval`,
+    `env -S`) and package runners (`npx`, `npm exec`, `pnpm dlx`, `yarn dlx`),
+    also after a leading `NAME=value` or a program that runs another one, such
+    as `env`.
 *   A rule is skipped, with a printed reason, if the command contains `*`, `:*`,
     parentheses, a newline, `;`, `&&` or a pipe. `*` is a wildcard in permission
     syntax, and the start skill runs one command per call.
@@ -540,7 +545,7 @@ implementer does not have to make them.
         the suite to confirm.
     *   `liveCheckPath(projectKey)`: the one named function that builds the full
         path for doctor's authenticated request. First value:
-        `/rest/api/2/search?jql=project=<KEY>&maxResults=1&fields=key`. Changed
+        `/rest/api/2/search/jql?jql=project="<KEY>"&maxResults=1&fields=key`. Changed
         to the verified endpoint after the first step in Order of work. Writing
         file 2 waits for that step.
     *   `liveCheck(deps, config, email, token) -> { outcome, detail }`, where
@@ -553,6 +558,8 @@ implementer does not have to make them.
         | `bad-credentials` (401) | fail | 2 | email or token is wrong |
         | `no-permission` (403) | warn | 0 | not verified: scope or permission |
         | `wrong-site` (404 on `tenant_info`) | fail | 2 | `jiraSite` is wrong |
+        | `query-rejected` (any other 400 on the search) | warn | 3 | not verified: Jira rejected the query |
+        | `project-not-found` (400 whose body says the project is unknown) | fail | 2 | project `<KEY>` does not exist or is not visible to this account |
         | `project-not-visible` (404 on the search) | warn | 0 | not verified: project not visible or endpoint moved |
         | `could-not-check` (429, 5xx, timeout, network error) | warn | 3 | could not check |
 
@@ -578,10 +585,20 @@ implementer does not have to make them.
     *   `token-state` reads `.claude/settings.local.json` inside the script and
         compares with `===`. It returns one of `placeholder`, `differs`, `match`,
         `unset`, and never includes either value in `detail`.
-    *   `allow-rules` compares the file's `permissions.allow` with the
-        `setupCommand` and `testCommand` in `.t2pr.json`, written as they appear.
+    *   `allow-rules` looks in `permissions.allow` of the local, shared project
+        and user settings for an exact rule for the `setupCommand` and
+        `testCommand` in `.t2pr.json`, written as they appear. A missing rule is
+        a warning that says the rule is optional. It names the field and never
+        quotes the command, which could hold a credential.
         It uses the same predicate as setup; a command that setup would skip is
-        reported as `warn: not written by setup because <reason>`.
+        reported as a warning, `<name> <reason>, so setup did not add an allow rule
+        for it`, and its fix is to use a single command or accept the prompt.
+        A command the start guard would block is a failure instead, and its fix
+        is to change the command: the guard denies it without a prompt. Only the
+        Bash reading counts as blocked; a match only when read as PowerShell is a
+        warning.
+    *   `push-rule` looks for a `git push` rule in the same three settings files
+        and names each file that has one.
 
 #### 4. `scripts/preflight.js` (Modify)
 
@@ -677,7 +694,8 @@ implementer does not have to make them.
         optional fields are omitted, never written as `null`; "unchanged" means
         byte-equal to the current file.
     *   **Output**: per file, `created`, `updated` or `unchanged`; the allow rules
-        written and skipped; then the four ordered steps from the Technical Plan,
+        written and skipped, by field name because a command could hold a
+        credential; then the four ordered steps from the Technical Plan,
         ending with `Next: replace the token, restart Claude Code, run
         /t2pr:doctor`. All output passes through `oneLine`/`redact`.
     *   `deps.exec` for every git call; no `child_process` use directly.

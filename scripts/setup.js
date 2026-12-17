@@ -83,7 +83,7 @@ function preconditions(deps) {
   }
   const remote = urls[0];
   // scheme://user:secret@host is refused; git@host:path and ssh://git@host/... are not.
-  if (/^[a-z][a-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]*@/i.test(remote) || /^https?:\/\/[^/@\s]+@/i.test(remote)) {
+  if (/^[a-z][a-z0-9+.-]*:\/\/[^/:\s]*:[^/\s]*@/i.test(remote) || /^https?:\/\/[^/@\s]+@/i.test(remote)) {
     throw new Refusal('origin has credentials in its address: remove them (use a credential helper or SSH) and run setup again');
   }
   return { root, remote };
@@ -266,9 +266,9 @@ function plan(deps, answers, rawInput) {
       errors.push(`${flag} is set but ${name} is not`);
       continue;
     }
-    const reason = allowRuleProblem(command);
-    if (reason) skippedRules.push(`${name}: no allow rule written because ${reason}`);
-    else rules.push(`Bash(${command})`);
+    const problem = allowRuleProblem(command);
+    if (problem) skippedRules.push(`${name}: no allow rule written because it ${problem.reason}`);
+    else rules.push({ name, rule: `Bash(${command})` });
   }
 
   // Settings.
@@ -298,9 +298,9 @@ function plan(deps, answers, rawInput) {
   if (rules.length > 0) {
     merged.permissions = isObject(merged.permissions) ? merged.permissions : {};
     merged.permissions.allow = Array.isArray(merged.permissions.allow) ? merged.permissions.allow : [];
-    for (const rule of rules) {
+    for (const { name, rule } of rules) {
       if (!merged.permissions.allow.includes(rule)) merged.permissions.allow.push(rule);
-      written.push(rule);
+      written.push(name);
     }
   }
 
@@ -414,7 +414,8 @@ function apply(deps, p) {
 function summary(p, leftovers) {
   const lines = [];
   for (const f of p.files) lines.push(`${f.name}: ${f.action}`);
-  for (const rule of p.written) lines.push(`allow rule: ${rule}`);
+  // Not the rule itself: the command could hold a credential.
+  for (const name of p.written) lines.push(`allow rule written for ${name}`);
   for (const reason of p.skippedRules) lines.push(`skipped: ${reason}`);
   for (const note of p.notes) lines.push(`note: ${note}`);
   for (const tmp of leftovers) lines.push(`a temporary file was left behind: ${tmp}`);

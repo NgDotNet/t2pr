@@ -23,7 +23,9 @@
  *
  *   readSettings(deps, root) -> { state: 'absent' | 'unparseable' | 'ok', data?, text? }
  *   tokenState(deps, root) -> 'placeholder' | 'differs' | 'match' | 'unset' | 'absent'
- *   allowRuleProblem(command) -> reason text, or null when a rule may be written
+ *   allowRuleProblem(command) -> { reason, blocked }, or null when a rule may be
+ *     written. reason is a predicate whose subject is the command: "contains
+ *     ...". blocked is true when the start guard would deny the command.
  *
  * No result ever holds the email, the token or a response body.
  */
@@ -44,7 +46,7 @@ const {
   canonical,
   stripBom,
 } = require('./config');
-const { findBlocked, programName } = require('../guard');
+const { findBlocked, programName, bashWords } = require('../guard');
 const { liveCheck } = require('./jira');
 
 const PLACEHOLDER_FAILURE = `T2PR_JIRA_TOKEN is still the setup placeholder (replace it, then start a new session)`;
@@ -75,9 +77,13 @@ function makeContext(deps, options = {}) {
 }
 
 function readSettings(deps, root) {
+  return readSettingsAt(path.join(root, SETTINGS_FILE));
+}
+
+function readSettingsAt(file) {
   let text;
   try {
-    text = fs.readFileSync(path.join(root, SETTINGS_FILE), 'utf8');
+    text = fs.readFileSync(file, 'utf8');
   } catch (error) {
     if (error.code === 'ENOENT') return { state: 'absent' };
     return { state: 'unparseable', text: undefined };
@@ -105,27 +111,77 @@ function tokenState(deps, root) {
 
 const INLINE_CODE = [
   [new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish']), /^-[a-z]*c/i],
-  [new Set(['powershell', 'pwsh']), /^-(c|command|encodedcommand|e|ec)$/i],
+  [new Set(['powershell', 'pwsh']), /^(--?|\/)(c|co|com[a-z]*|cwa|e|ec|en[a-z]*)$/i],
   [new Set(['cmd']), /^\/[ckr]$/i],
-  [new Set(['node', 'nodejs', 'deno', 'bun']), /^(-e|--eval|-p|--print|eval)$/],
-  [new Set(['python', 'python3', 'py', 'perl', 'ruby']), /^-[a-z]*[ce]/],
+  [new Set(['node', 'nodejs', 'deno', 'bun']), /^(-[a-z]*[ep]|--(eval|print)(=.*)?|eval)$/],
+  // Flags can be joined, as in -Ic or -lne. A letter that takes a value ends the
+  // group, so -mcoverage and -Itest are not inline code.
+  [new Set(['python', 'python3', 'py']), /^-[a-ln-zA-VY-Z]*c/],
+  [new Set(['perl']), /^-[^\WCDFIMmVx]*[eE]/],
+  [new Set(['ruby']), /^-[^\WCEFIKTWrx]*e/],
+  // env -S splits one string into a command, which the word check cannot see.
+  [new Set(['env']), /^(-[a-z0-9]*S|--(s|sp|spl[a-z-]*)(=|$))/],
 ];
+
+// Programs that download and run a package, and the subcommands that do it.
+const PACKAGE_RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
+const PACKAGE_RUN = [
+  [new Set(['npm']), /^(exec|x)$/],
+  [new Set(['pnpm', 'yarn']), /^dlx$/],
+  [new Set(['bun']), /^x$/],
+];
+
+// Why the start guard would deny this command, or null. Setup and test commands
+// run in Bash, so only the Bash reading can block them.
+function guardProblem(command) {
+  try {
+    const blocked = findBlocked(command, 'bash');
+    return blocked ? `contains "${blocked}", which the start guard blocks` : null;
+  } catch {
+    return 'cannot be read by the start guard, which then blocks it';
+  }
+}
+
+// A command that is safe in Bash but pushes when read as PowerShell gets no rule.
+function powershellProblem(command) {
+  try {
+    const blocked = findBlocked(command, 'ps');
+    return blocked ? `contains "${blocked}" when read as PowerShell` : null;
+  } catch {
+    return null;
+  }
+}
 
 // Why setup would not write an allow rule for this command, or null.
 function allowRuleProblem(command) {
+  // First, because a blocked command needs different advice from the rest.
+  const blocked = guardProblem(command);
+  if (blocked) return { reason: blocked, blocked: true };
+  const reason = unsafeRuleReason(command) || powershellProblem(command);
+  return reason ? { reason, blocked: false } : null;
+}
+
+function unsafeRuleReason(command) {
   if (/[*()\n\r;|&<>`$]/.test(command)) {
-    return 'it contains a wildcard, parenthesis, line break, ;, &, |, <, >, ` or $';
+    return 'contains shell characters';
   }
-  const words = command.trim().split(/\s+/);
-  const program = programName(words[0] || '');
-  if (program === 'npx') return 'npx runs code that is not in the project';
-  for (const [names, flag] of INLINE_CODE) {
-    if (names.has(program) && words.slice(1).some((word) => flag.test(word))) {
-      return `${program} would run inline code`;
+  // The guard's own parser, so quotes and escapes are read as Bash reads them.
+  // guardProblem has already refused a command that it cannot read.
+  const words = bashWords(command);
+  if (/^((builtin|command) )*eval( |$)/.test(words.join(' '))) return 'runs inline code with eval';
+  // Any word may name the program, because env, command, nohup and similar
+  // programs run another one. Refusing too much only costs a prompt.
+  for (const [index, word] of words.entries()) {
+    const program = programName(word).replace(/\.(cmd|bat|ps1)$/, '');
+    const args = words.slice(index + 1);
+    // What follows "--" belongs to the script, as in npm run test -- x.
+    const ownArgs = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+    const matches = ([names, pattern]) => names.has(program) && args.some((arg) => pattern.test(arg));
+    if (PACKAGE_RUNNERS.has(program) || PACKAGE_RUN.some(([names, pattern]) => names.has(program) && ownArgs.some((arg) => pattern.test(arg)))) {
+      return `uses ${program} to run a package, which may be code that is not in the project`;
     }
+    if (INLINE_CODE.some(matches)) return `runs inline code with ${program}`;
   }
-  const blocked = findBlocked(command, 'bash') || findBlocked(command, 'ps');
-  if (blocked) return `the start guard blocks "${blocked}"`;
   return null;
 }
 
@@ -304,30 +360,69 @@ function describeTokenState(state) {
   }
 }
 
+// The settings files whose allow rules apply: local, shared project, user.
+function allowRuleFiles(deps, root) {
+  const files = [path.join(root, SETTINGS_FILE), path.join(root, '.claude', 'settings.json')];
+  const home = process.platform === 'win32' ? deps.env.USERPROFILE : deps.env.HOME;
+  const userDir = deps.env.CLAUDE_CONFIG_DIR || (home && path.join(home, '.claude'));
+  if (userDir) files.push(path.join(userDir, 'settings.json'));
+  return [...new Set(files)];
+}
+
+// Relative to the root when the file is inside it, such as .claude/settings.json.
+function displayPath(root, file) {
+  const relative = path.relative(root, file);
+  return relative.startsWith('..') || path.isAbsolute(relative) ? file : relative.replace(/\\/g, '/');
+}
+
+function allowList(settings) {
+  const permissions = settings.state === 'ok' ? settings.data.permissions : undefined;
+  return permissions && Array.isArray(permissions.allow) ? permissions.allow : [];
+}
+
+// Looks for the exact rule only: it does not reproduce Claude Code's matching.
+// Messages never quote the command, which could hold a credential.
 function allowRules(ctx) {
   if (ctx.root === undefined || ctx.config === undefined) return skipped('allow-rules');
-  const settings = readSettings(ctx.deps, ctx.root);
-  const env = settings.state === 'ok' ? settings.data.permissions : undefined;
-  const allow = env && Array.isArray(env.allow) ? env.allow : [];
+  const allow = allowRuleFiles(ctx.deps, ctx.root).flatMap((file) => allowList(readSettingsAt(file)));
   const problems = [];
+  const blocked = [];
+  const refused = [];
+  const missing = [];
   for (const [name, command] of [['setupCommand', ctx.config.setupCommand], ['testCommand', ctx.config.testCommand]]) {
     if (command === null) continue;
-    const reason = allowRuleProblem(command);
-    if (reason) problems.push(`${name}: not written by setup because ${reason}`);
-    else if (!allow.includes(`Bash(${command})`)) problems.push(`${name}: no allow rule "Bash(${command})"`);
+    const problem = allowRuleProblem(command);
+    if (problem) {
+      (problem.blocked ? blocked : refused).push(name);
+      problems.push(`${name} ${problem.reason}, so setup did not add an allow rule for it`);
+    } else if (!allow.includes(`Bash(${command})`)) {
+      missing.push(name);
+      problems.push(`${name}: no exact allow rule in local, project or user settings; you may be prompted`);
+    }
   }
   if (problems.length === 0) return ok('allow-rules');
-  return warn('allow-rules', problems.join('; '), 'run /t2pr:setup, or add the rule to permissions.allow by hand');
+  const fixes = [];
+  if (blocked.length > 0) {
+    fixes.push(`change ${blocked.join(' and ')} in ${CONFIG_FILE}: /t2pr:start will block it, with no prompt to accept`);
+  }
+  if (refused.length > 0) {
+    fixes.push(`for ${refused.join(' and ')}, use a single command, such as a package script, in ${CONFIG_FILE}, or accept the prompt`);
+  }
+  if (missing.length > 0) {
+    fixes.push(`for ${missing.join(' and ')}, the rule is optional: to avoid a prompt, add "Bash(<command>)", with the command exactly as in ${CONFIG_FILE}, to permissions.allow in ${SETTINGS_FILE}`);
+  }
+  const report = blocked.length > 0 ? fail : warn;
+  return report('allow-rules', problems.join('; '), fixes.join('; '));
 }
 
 function pushRule(ctx) {
   if (ctx.root === undefined) return skipped('push-rule');
-  const settings = readSettings(ctx.deps, ctx.root);
-  const permissions = settings.state === 'ok' ? settings.data.permissions : undefined;
-  const allow = permissions && Array.isArray(permissions.allow) ? permissions.allow : [];
-  const bad = allow.filter((rule) => typeof rule === 'string' && /^Bash\(\s*git\s+push\b/.test(rule));
-  if (bad.length === 0) return ok('push-rule');
-  return warn('push-rule', 'permissions.allow has a git push rule', 'remove it: publish.js is the only way /t2pr:start pushes');
+  const isPush = (rule) => typeof rule === 'string' && /^Bash\(\s*git\s+push\b/.test(rule);
+  const files = allowRuleFiles(ctx.deps, ctx.root)
+    .filter((file) => allowList(readSettingsAt(file)).some(isPush))
+    .map((file) => displayPath(ctx.root, file));
+  if (files.length === 0) return ok('push-rule');
+  return warn('push-rule', `permissions.allow has a git push rule in ${files.join(', ')}`, 'remove it: publish.js is the only way /t2pr:start pushes');
 }
 
 function worktrees(ctx) {
@@ -358,10 +453,19 @@ async function liveJira(ctx) {
     case 'wrong-site':
       return fail('live-jira', detail, `fix jiraSite in ${CONFIG_FILE}`);
     case 'no-permission':
-    case 'project-not-visible':
       return warn('live-jira', detail, 'check that the token has the read:jira-work scope and the account can browse the project');
+    case 'project-not-found':
+    case 'project-not-visible': {
+      const report = outcome === 'project-not-found' ? fail : warn;
+      return report(
+        'live-jira',
+        detail,
+        `check projectKey in ${CONFIG_FILE}, that the token has the read:jira-work scope and that the account can browse the project`,
+      );
+    }
     default: {
-      const result = warn('live-jira', detail, 'try again later');
+      const fix = outcome === 'query-rejected' ? `check projectKey in ${CONFIG_FILE}; if it is right, try again later` : 'try again later';
+      const result = warn('live-jira', detail, fix);
       result.couldNotCheck = true;
       return result;
     }

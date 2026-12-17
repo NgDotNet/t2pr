@@ -176,7 +176,7 @@ Run on a throwaway repository and a test Jira project, once on GitHub and once o
 
 ## Not yet verified
 
-- The live-check endpoint of `/t2pr:doctor` (`liveCheckPath` in `scripts/lib/jira.js`, a project-scoped `/rest/api/2/search`): whether a `read:jira-work` scoped token can call it, or whether `/search/jql` is needed. Until tried with a real token, an unclear 403 or 404 is reported as "not verified".
+- The live-check endpoint of `/t2pr:doctor` (`liveCheckPath` in `scripts/lib/jira.js`, a project-scoped `/rest/api/2/search/jql`): whether a `read:jira-work` scoped token can call it. Atlassian's API description lists that scope; the older `/rest/api/2/search` answered HTTP 410 for a real site. Until tried with a real token, an unclear 403 or 404 is reported as "not verified". A 400 is a failure only when its body is the JQL error for a project that does not exist or that the account cannot browse; any other 400 is "not verified".
 - That the `env` block in `.claude/settings.local.json` is read only when a session starts (setup and doctor tell the user to restart).
 - Whether Claude Code prompts when `setup.js` writes `.claude/settings.local.json`; if it spoils the flow, a terminal-only setup script is the fallback.
 - Whether Atlassian scoped tokens always start with `ATATT`.
