@@ -23,7 +23,7 @@ Except for `start`, `setup` and `doctor`, Claude uses these automatically when r
 | `setup` | `/t2pr:setup` | Write the local files `/t2pr:start` needs (`.t2pr.json`, `.gitignore` entries, settings) after a short interview. Never asks for the Jira token |
 | `doctor` | `/t2pr:doctor` | Read-only check that `/t2pr:start` is ready: files, ignore rules, token, git and a live Jira check |
 | `standup` | `/t2pr:standup` | Generate a standup update from your recent activity |
-| `start` | `/t2pr:start <JIRA-KEY>` | Reproduce and fix a Jira bug, then push a branch and open a draft PR |
+| `start` | `/t2pr:start <JIRA-KEY>` | Reproduce and fix a Jira bug, or build a feature ticket (off by default) in up to four parts, asking you its open questions, then push a branch and open a draft PR. Run it again to continue a stopped ticket |
 | `system-design` | `/t2pr:system-design` | Design systems and services — requirements, API design, data modeling, scaling |
 | `tech-debt` | `/t2pr:tech-debt` | Identify, categorize, and prioritize technical debt, with a phased remediation plan |
 | `testing-strategy` | `/t2pr:testing-strategy` | Design test strategies and test plans — what to test, test types, coverage targets |
@@ -36,7 +36,11 @@ Except for `start`, `setup` and `doctor`, Claude uses these automatically when r
 /t2pr:start APP-12
 ```
 
-Reads the ticket, reproduces the bug in a new worktree, fixes it, runs the tests, then pushes a new branch and opens a draft pull request (GitLab: merge request) for you to review. It stops with a report if the issue is not a bug, the bug cannot be reproduced, or a check fails.
+Reads the ticket, reproduces the bug in a new worktree, fixes it, runs the tests, then pushes a new branch and opens a draft pull request (GitLab: merge request) for you to review. If a detail is missing, it asks you in the session and goes on with your answer. It stops with a report if the issue type is not supported, the bug cannot be reproduced, or a check fails.
+
+Feature tickets, such as stories, are off by default. Where a project [turns them on](docs/start-setup.md#feature-tickets), the run plans first and asks you its open questions. Only the questions you cannot answer are posted to the ticket, as one comment, after you approve it. A large feature can be split into up to four parts, which you approve; each is built and committed in turn, and all arrive in one PR.
+
+If a run stops, for example because the session ended or the tests kept failing, start a new session and run the command again: it shows what is left and lets you [continue or start over](docs/start-setup.md#continuing-a-ticket), keeping finished commits and your answers.
 
 `setup` writes the files, `doctor` answers "is it working?", and `start` does the work. After installing the plugin: run `/t2pr:setup`, paste the Jira token over the placeholder it leaves, restart Claude Code, run `/t2pr:doctor`, then `/t2pr:start`.
 

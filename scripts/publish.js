@@ -1,15 +1,22 @@
 'use strict';
 
 /*
- * The only t2pr script that pushes. Spec: docs/designs/t2pr-start.md.
+ * The only t2pr script that pushes. Specs: docs/designs/t2pr-start.md and
+ * docs/designs/t2pr-start-interactive.md, "Commits and publishing".
  *
- *   node scripts/publish.js --key <KEY> --title <text> --body-file <path>
+ *   node scripts/publish.js --key <KEY> --title <text> --body-file <path> --run <id>
  *
- * Run it with the worktree as the working directory.
+ * Run it with the worktree as the working directory. It reads the ticket's
+ * record (.t2pr/runs/<KEY>/run.json) and pushes only when every part is
+ * finished and the commits ahead of the default branch are exactly the recorded
+ * ones. Each commit is checked against its own parent. After the push, the
+ * record is marked as published.
  *
- * Exit codes: 0 published; 2 configuration or token missing; 10 a check failed,
- * nothing pushed; 11 a git or host command failed, nothing pushed; 12 pushed
- * but no PR, with {"branch", "command"} on stdout.
+ * Exit codes: 0 published; 2 configuration or token missing; 9 another session
+ * took over (the run id is not the current one), nothing pushed; 10 a check
+ * failed or the record is missing, damaged or unfinished, nothing pushed; 11 a
+ * git or host command failed, nothing pushed; 12 pushed but no PR, with
+ * {"branch", "command"} on stdout.
  */
 
 const fs = require('node:fs');
@@ -25,8 +32,9 @@ const {
   assertOriginMatches,
   findProtectedPaths,
 } = require('./lib/config');
+const { loadRecord, saveRecord, assertRunId, subjectFits, finishedCount } = require('./lib/run-record');
 
-const USAGE = 'usage: publish.js --key <KEY> --title <text> --body-file <path>';
+const USAGE = 'usage: publish.js --key <KEY> --title <text> --body-file <path> --run <id>';
 
 const EXIT_FOR_CODE = {
   'invalid-key': 10,
@@ -35,6 +43,8 @@ const EXIT_FOR_CODE = {
   'config-missing': 2,
   'config-invalid': 2,
   'git-failed': 11,
+  'record-invalid': 10,
+  'run-superseded': 9,
 };
 
 class Stop extends Error {
@@ -48,14 +58,14 @@ class Stop extends Error {
 const oneLine = (text) => String(text).replace(/\s+/g, ' ').trim().slice(0, 500);
 
 function parseArgs(argv) {
-  const names = { '--key': 'key', '--title': 'title', '--body-file': 'bodyFile' };
+  const names = { '--key': 'key', '--title': 'title', '--body-file': 'bodyFile', '--run': 'run' };
   const args = {};
   for (let i = 0; i < argv.length; i += 2) {
     const name = Object.prototype.hasOwnProperty.call(names, argv[i]) ? names[argv[i]] : null;
     if (!name || name in args || i + 1 >= argv.length) throw new Stop(10, USAGE);
     args[name] = argv[i + 1];
   }
-  if (Object.keys(args).length !== 3) throw new Stop(10, USAGE);
+  if (Object.keys(args).length !== 4) throw new Stop(10, USAGE);
   return args;
 }
 
@@ -94,8 +104,11 @@ function remoteSha(deps, ref) {
   return null;
 }
 
-/* The one commit that may be pushed, and its parent. */
-function commitToPush(deps, ref, defaultBranch) {
+/*
+ * The recorded commits, oldest first, each with its parent, once git and the
+ * record agree on every one of them.
+ */
+function commitsToPush(deps, ref, defaultBranch, record) {
   const current = runGit(deps, ['symbolic-ref', '--quiet', 'HEAD']);
   if (current.code !== 0 || current.stdout.trim() !== ref) {
     throw new Stop(10, `the current branch is not ${ref.slice('refs/heads/'.length)}`);
@@ -109,18 +122,43 @@ function commitToPush(deps, ref, defaultBranch) {
   if (base === null) throw new Stop(10, `origin has no branch ${defaultBranch}`);
 
   const head = git(deps, ['rev-parse', '--verify', `${ref}^{commit}`]).trim();
-  const ahead = git(deps, ['rev-list', '--parents', `${base}..${head}`]).split('\n').filter(Boolean);
-  if (ahead.length !== 1) {
-    throw new Stop(10, `expected exactly one commit ahead of origin/${defaultBranch}, found ${ahead.length}`);
+  const ahead = git(deps, ['rev-list', '--reverse', '--topo-order', '--parents', `${base}..${head}`])
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [id, ...parents] = line.split(' ');
+      return { id, parents };
+    });
+  const recorded = record.parts.map((part) => part.commit);
+  if (ahead.length !== recorded.length) {
+    throw new Stop(
+      10,
+      `expected exactly ${recorded.length} commit${recorded.length === 1 ? '' : 's'} ahead of origin/${defaultBranch}, as recorded, found ${ahead.length}`,
+    );
   }
-  const [commit, ...parents] = ahead[0].trim().split(' ');
-  if (commit !== head || parents.length !== 1) {
-    throw new Stop(10, 'the new commit must be an ordinary commit with one parent, not a merge');
-  }
-  return { head, parent: parents[0] };
+  let parent = record.base;
+  return ahead.map((commit, index) => {
+    if (commit.parents.length !== 1) {
+      throw new Stop(10, `commit ${commit.id.slice(0, 12)} must be an ordinary commit with one parent, not a merge`);
+    }
+    if (commit.id !== recorded[index]) {
+      throw new Stop(10, `commit ${index + 1} ahead of origin/${defaultBranch} is not the one recorded for part ${index + 1}`);
+    }
+    if (commit.parents[0] !== parent) {
+      throw new Stop(
+        10,
+        index === 0
+          ? 'the first commit does not start from the recorded base commit'
+          : `commit ${commit.id.slice(0, 12)} does not follow the commit of part ${index}`,
+      );
+    }
+    parent = commit.id;
+    return { head: commit.id, parent: commit.parents[0] };
+  });
 }
 
-/* The subject of the commit that will be pushed. */
+/* The subject of a commit that will be pushed. */
 function commitSubject(deps, head) {
   return git(deps, ['show', '-s', '--format=%s', head]).replace(/\r?\n$/, '');
 }
@@ -132,7 +170,6 @@ function changedFiles(deps, { head, parent }) {
   const parts = out.split('\0');
   const files = [];
   for (let i = 0; i + 1 < parts.length; i += 2) files.push({ status: parts[i], path: parts[i + 1] });
-  if (files.length === 0) throw new Stop(10, 'the commit changes no files');
   return files;
 }
 
@@ -140,10 +177,9 @@ function changedFiles(deps, { head, parent }) {
 // Bytes that are not UTF-8 never swallow the ASCII bytes that follow them.
 const holds = (text, token) => text.includes(token) || text.replace(/\0/g, '').includes(token);
 
-function findToken(deps, token, head, files, title, body) {
+/* Where in one commit the token appears: its message, author and files. */
+function findToken(deps, token, head, files) {
   const found = [];
-  if (holds(title, token)) found.push('the title');
-  if (holds(body, token)) found.push('the body');
   // The whole commit object: message, author and committer.
   if (holds(git(deps, ['cat-file', 'commit', head]), token)) found.push('the commit message or author');
   for (const file of files) {
@@ -312,22 +348,52 @@ function publish(argv, deps, state) {
   assertKeyInProject(key, config.projectKey);
   assertOriginMatches(deps, config.gitRemote);
 
+  const record = loadRecord(deps, key);
+  if (record === null) throw new Stop(10, `${key} has no record (run.json): nothing is pushed without one`);
+  assertRunId(record, args.run);
+  if (record.published) throw new Stop(10, 'the record is already marked as published');
+  const finished = finishedCount(record);
+  if (finished !== record.parts.length) {
+    throw new Stop(10, `only ${finished} of ${record.parts.length} parts are finished`);
+  }
+
   const branch = `t2pr/${key}`;
   const ref = `refs/heads/${branch}`;
-  const commit = commitToPush(deps, ref, config.defaultBranch);
-  const files = changedFiles(deps, commit);
+  const commits = commitsToPush(deps, ref, config.defaultBranch, record);
+  const total = commits.length;
 
-  const protectedPaths = findProtectedPaths(files.map((file) => file.path), config.extraProtectedPaths);
-  if (protectedPaths.length > 0) {
-    throw new Stop(10, ...protectedPaths.map((name) => `the commit touches a protected file: ${name}`));
-  }
-  const places = findToken(deps, state.token, commit.head, files, title, body);
-  if (places.length > 0) {
-    throw new Stop(10, ...places.map((place) => `the Jira token appears in ${place}`));
-  }
+  // The title and the body are searched once; each commit on its own, because a
+  // file added in one part and removed in a later one is still in the history.
+  const textPlaces = [];
+  if (holds(title, state.token)) textPlaces.push('the title');
+  if (holds(body, state.token)) textPlaces.push('the body');
+  const reasons = textPlaces.map((place) => `the Jira token appears in ${place}`);
+  commits.forEach((commit, index) => {
+    const name = total === 1 ? 'the commit' : `commit ${commit.head.slice(0, 12)} (part ${index + 1})`;
+    const files = changedFiles(deps, commit);
+    if (files.length === 0) {
+      reasons.push(`${name} changes no files`);
+      return;
+    }
+    for (const file of findProtectedPaths(files.map((each) => each.path), config.extraProtectedPaths)) {
+      reasons.push(`${name} touches a protected file: ${file}`);
+    }
+    for (const place of findToken(deps, state.token, commit.head, files)) {
+      reasons.push(`the Jira token appears in ${place} of ${name}`);
+    }
+  });
+  if (reasons.length > 0) throw new Stop(10, ...reasons);
 
-  if (commitSubject(deps, commit.head) !== title) {
-    throw new Stop(10, 'the commit subject differs from the title');
+  if (total === 1) {
+    if (commitSubject(deps, commits[0].head) !== title) {
+      throw new Stop(10, 'the commit subject differs from the title');
+    }
+  } else {
+    if (!title.includes(key)) throw new Stop(10, `the title does not contain ${key}`);
+    commits.forEach((commit, index) => {
+      const reason = subjectFits(commitSubject(deps, commit.head), key, index + 1, total);
+      if (reason) throw new Stop(10, `commit ${commit.head.slice(0, 12)} (part ${index + 1}): ${reason}`);
+    });
   }
 
   const github = config.gitHost === 'github';
@@ -345,8 +411,15 @@ function publish(argv, deps, state) {
     branch,
     command: recoveryCommand(config, branch, title, path.resolve(deps.cwd, args.bodyFile), repoArgs),
   };
-  const pushed = push(deps, ref, commit.head, github ? [] : gitlabOptions(config, title, body));
+  const pushed = push(deps, ref, commits[total - 1].head, github ? [] : gitlabOptions(config, title, body));
   state.pushed = true;
+  // Before the PR, so that a failed PR leaves the record marked as published.
+  record.published = true;
+  try {
+    saveRecord(deps, key, record);
+  } catch (error) {
+    deps.stderr(`publish: warning: the branch was pushed, but the record could not be marked as published: ${oneLine(error.message)}\n`);
+  }
 
   if (github) return createGithubPullRequest(deps, config, branch, title, body, repoArgs);
   const url = mergeRequestUrl(pushed.stderr);

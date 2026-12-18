@@ -7,7 +7,7 @@
     {
       "name": "t2pr",
       "source": "./",
-      "description": "Engineering workflow skills for standups, code review, debugging, architecture decisions, system design, testing strategy, tech debt, deploy checklists, incident response, and documentation, plus a Claude Code command that takes a Jira bug to a draft pull request."
+      "description": "Engineering workflow skills for standups, code review, debugging, architecture decisions, system design, testing strategy, tech debt, deploy checklists, incident response, and documentation, plus a Claude Code command that takes a Jira bug or feature ticket to a draft pull request."
     }
   ]
 }

@@ -98,8 +98,9 @@ setup output and the doctor report both have to say this plainly.
     not write it and tells the user to revoke it.
 *   Doctor does not fix anything. It does not run `setupCommand` or
     `testCommand`, and its output says so.
-*   No interview for optional fields (`bugTypes`, `stepsField`,
-    `extraProtectedPaths`, `titleTemplate`, `prBody`). Setup states that
+*   No interview for optional fields (`bugTypes`,
+    `stepsField`, `extraProtectedPaths`, `translationPaths`, `titleTemplate`,
+    `featureTitleTemplate`, `prBody`). Setup states that
     defaults apply and points to the docs. It does not call Jira to find
     `stepsField`.
 *   Setup does not untrack files (`git rm --cached`), create the Jira token,
@@ -246,7 +247,7 @@ Doctor runs the same checks plus:
 *   Allow rules present for `setupCommand` and `testCommand`; a `git push` allow
     rule present (a warning, because `start` asks for it).
 *   The live Jira check (below).
-*   Leftover `t2pr/*` worktrees (warning).
+*   Leftover `t2pr/*` worktrees (warning). Its fix text: "continue each with /t2pr:start <KEY> in a new session; to discard one, run git worktree remove --force <path> and git branch -D <branch>, which delete its unpushed commits" (see [t2pr-start-interactive.md](t2pr-start-interactive.md)).
 
 Doctor does not run `setupCommand` or `testCommand`, and its header says so.
 Doctor does not abort at the first failure; it reports all of them.
@@ -301,7 +302,8 @@ or the folder is a linked worktree. It derives, then asks the user to confirm:
 
 It then asks for `jiraSite` (a pasted URL is reduced to a bare host in the
 script), `projectKey` (uppercased), `testCommand`, and optionally
-`setupCommand`. Each term (worktree, protected paths, guard, draft PR/MR) gets
+`setupCommand`. It asks whether to build feature tickets (default no) and, if
+so, for `featureTypes` and optionally `criteriaField`. Each term (worktree, protected paths, guard, draft PR/MR) gets
 a one-line definition where it first appears. Validation errors list every
 field at once with the value, the rule and the fix. Setup says that a passing
 `validateConfig` does not mean Jira works.
@@ -312,7 +314,7 @@ with `git check-ignore`, then `.t2pr.json`, then `settings.local.json`.
 | File | Rule |
 | --- | --- |
 | `.gitignore` | Append only missing entries. Keep CRLF and a missing final newline. Create if absent. An entry is missing when no line of the file equals it exactly; `git check-ignore` is used only to verify after writing, because it also honors global excludes. |
-| `.t2pr.json` | Absent: create. Present: the upfront "Replace it?" confirmation applies. On yes, replace; keep optional fields the interview does not ask about (`bugTypes`, `stepsField`, `extraProtectedPaths`, `titleTemplate`, `prBody`); list unknown fields that will be discarded before asking. |
+| `.t2pr.json` | Absent: create. Present: the upfront "Replace it?" confirmation applies. On yes, replace; keep optional fields the interview does not ask about (`bugTypes`, `stepsField`, `extraProtectedPaths`, `translationPaths`, `titleTemplate`, `featureTitleTemplate`, `prBody`), and `featureTypes` and `criteriaField` when the answers leave them out; list unknown fields that will be discarded before asking. |
 | `.claude/settings.local.json` | Parse and change only `env.T2PR_JIRA_EMAIL`, `env.T2PR_JIRA_TOKEN` and `permissions.allow`. Keep every other key (`enabledPlugins` lives here). A real token is never replaced and never printed; to change it, the user edits the file by hand. A different email is kept, with a notice, unless the user confirms the change. Wrong-typed `env` or `permissions.allow`, or unparseable JSON: stop, write nothing. |
 | Tracked files | If `.t2pr.json` or `settings.local.json` is tracked, ignore rules do nothing. Setup stops and tells the user to run `git rm --cached`. It does not run it. |
 
@@ -647,7 +649,9 @@ implementer does not have to make them.
         `tracked` (list of tracked files among the two), `unknownFields`, and the
         names of optional fields that a replace would keep.
     *   **Answers object**: `jiraSite`, `projectKey`, `testCommand`,
-        `setupCommand` (optional), `gitRemote`, `gitHost`, `defaultBranch`,
+        `setupCommand` (optional), `featureTypes` and `criteriaField` (optional;
+        absent keeps the existing value, `[]` or `""` removes it), `gitRemote`,
+        `gitHost`, `defaultBranch`,
         `email`, `confirmEmailChange` (boolean), `replaceExisting` (boolean),
         `allowSetupCommand` and `allowTestCommand` (booleans; setup builds each
         rule from the merged `.t2pr.json` value, never from the answers).
@@ -712,8 +716,9 @@ implementer does not have to make them.
     `fail` and none is "could not check"; `warn` lines do not block) or
     `<N> problem(s)`, where N counts `fail` results. `run` is async and tests
     await it. In doctor, `key-prefix` is `skipped` (detail "no key given") and
-    `ignore-runs` probes the literal path `.t2pr/runs/KEY.md`, as `preflight.js`
-    does. Each check's `fix` text is part of its definition in `checks.js`.
+    `ignore-runs` probes the literal path `.t2pr/runs/KEY/report.md` (the run
+    folder of [t2pr-start-interactive.md](t2pr-start-interactive.md)), as
+    `preflight.js` does. Each check's `fix` text is part of its definition in `checks.js`.
     Runs `ALL` from
     `lib/checks.js`, with `loadConfig(deps, { fetch: false })`. Exit codes as
     in Decisions fixed here. Same last-guard credential replacement as

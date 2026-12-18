@@ -431,7 +431,7 @@ function worktrees(ctx) {
   if (result.code !== 0) return skipped('worktrees', 'git worktree list failed');
   const found = [...result.stdout.matchAll(/^branch refs\/heads\/(t2pr\/.+?)\r?$/gm)].map((m) => m[1]);
   if (found.length === 0) return ok('worktrees');
-  return warn('worktrees', `leftover worktrees: ${found.join(', ')}`, 'remove each with git worktree remove --force <path> and git branch -D <branch>');
+  return warn('worktrees', `leftover worktrees: ${found.join(', ')}`, 'continue each with /t2pr:start <KEY> in a new session; to discard one, run git worktree remove --force <path> and git branch -D <branch>, which delete its unpushed commits');
 }
 
 async function liveJira(ctx) {
@@ -482,7 +482,7 @@ const AT_ROOT = { id: 'at-root', run: atRoot };
 const IGNORE_CONFIG = { id: 'ignore-config', run: ignoreCheck('ignore-config', '.t2pr.json', () => ['.t2pr.json']) };
 const IGNORE_RUNS = {
   id: 'ignore-runs',
-  run: ignoreCheck('ignore-runs', '.t2pr/', (name) => [`.t2pr/runs/${name}.md`, `.t2pr/worktrees/${name}`]),
+  run: ignoreCheck('ignore-runs', '.t2pr/', (name) => [`.t2pr/runs/${name}/report.md`, `.t2pr/worktrees/${name}`]),
 };
 const IGNORE_SETTINGS = { id: 'ignore-settings', run: ignoreCheck('ignore-settings', SETTINGS_FILE, () => [SETTINGS_FILE]) };
 const ORIGIN = { id: 'origin', label: 'origin address', run: originCheck };

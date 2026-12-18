@@ -139,6 +139,64 @@ test('an existing config needs replaceExisting; a replace keeps optional fields 
   assert.match(replaced.deps.out(), /discards unknown fields: mystery/);
 });
 
+test('a replace keeps the feature settings', (t) => {
+  const repo = fresh(t);
+  const extra = {
+    featureTypes: ['Story'],
+    criteriaField: 'customfield_10050',
+    featureTitleTemplate: '[{key}] {summary}',
+  };
+  repo.write('.t2pr.json', JSON.stringify({ jiraSite: 'x.atlassian.net', ...extra }));
+
+  const replaced = go(repo, [], answersFor(repo, { replaceExisting: true }));
+  assert.equal(replaced.code, 0, replaced.deps.err());
+  const written = json(repo, '.t2pr.json');
+  for (const [name, value] of Object.entries(extra)) {
+    assert.deepEqual(written[name], value);
+    assert.match(replaced.deps.out(), new RegExp(`Optional fields \\(.*\\b${name}\\b`));
+  }
+});
+
+test('a replace keeps translationPaths', (t) => {
+  const repo = fresh(t);
+  repo.write('.t2pr.json', JSON.stringify({ jiraSite: 'x.atlassian.net', translationPaths: ['src/strings/*.ts'] }));
+  const replaced = go(repo, [], answersFor(repo, { replaceExisting: true }));
+  assert.equal(replaced.code, 0, replaced.deps.err());
+  assert.deepEqual(json(repo, '.t2pr.json').translationPaths, ['src/strings/*.ts']);
+  assert.match(replaced.deps.out(), /Optional fields \(.*\btranslationPaths\b/);
+});
+
+test('the feature answers are written, changed and removed', (t) => {
+  const repo = fresh(t);
+  const setup = (extra) => {
+    const { code, deps } = go(repo, [], answersFor(repo, { replaceExisting: true, ...extra }));
+    assert.equal(code, 0, deps.err());
+    const { featureTypes, criteriaField } = json(repo, '.t2pr.json');
+    return { featureTypes, criteriaField };
+  };
+  const on = { featureTypes: ['Story', 'Task'], criteriaField: 'customfield_10050' };
+
+  assert.deepEqual(setup({ featureTypes: [' Story ', 'Task'], criteriaField: ' customfield_10050 ' }), on);
+  assert.deepEqual(setup({}), on);
+  assert.deepEqual(setup({ featureTypes: ['Epic'], criteriaField: '' }), { featureTypes: ['Epic'], criteriaField: undefined });
+  assert.deepEqual(setup({ featureTypes: [] }), { featureTypes: undefined, criteriaField: undefined });
+});
+
+test('bad feature answers write nothing', (t) => {
+  const repo = fresh(t);
+  for (const [extra, message] of [
+    [{ featureTypes: 'Story' }, /featureTypes must be/],
+    [{ featureTypes: [' '] }, /featureTypes must be/],
+    [{ featureTypes: ['bug'] }, /featureTypes and bugTypes both contain "bug"/],
+    [{ featureTypes: ['Story'], criteriaField: 'Acceptance' }, /criteriaField must be/],
+  ]) {
+    const { code, deps } = go(repo, [], answersFor(repo, extra));
+    assert.equal(code, 2);
+    assert.match(deps.err(), message);
+    assert.equal(exists(repo, '.t2pr.json'), false);
+  }
+});
+
 test('settings keep unrelated keys; a real token is kept and never printed', (t) => {
   const repo = fresh(t);
   repo.write(

@@ -1,8 +1,9 @@
 'use strict';
 
 /*
- * Jira transport shared by jira-fetch.js and doctor.js.
- * Spec: docs/designs/t2pr-setup-doctor.md, "Live Jira check".
+ * Jira transport shared by jira-fetch.js, jira-questions.js and doctor.js.
+ * Spec: docs/designs/t2pr-setup-doctor.md, "Live Jira check", and
+ * docs/designs/t2pr-start-features.md.
  *
  * Exports
  *
@@ -15,6 +16,23 @@
  *
  *   getJson(deps, url, headers, what) -> Promise<object>
  *     One GET that must answer 200 with a JSON object. Throws JiraFailure.
+ *
+ *   postJson(deps, url, headers, payload, what) -> Promise<object>
+ *     One POST of payload as JSON, with no retry, that must answer 2xx with a
+ *     JSON object. Throws JiraFailure. 'refused' means that nothing was created
+ *     (it includes 429, an assumption); after any other kind except 'redirect'
+ *     the outcome is unknown.
+ *
+ *   credentials(env) -> { email, token }
+ *     Throws T2prError 'credentials-missing', also for the setup placeholder.
+ *
+ *   readIssue(deps, { site, key, fieldIds, email, token }) -> Promise<{ cloudId, issue }>
+ *     Throws JiraFailure, or T2prError 'key-mismatch' when Jira returns another
+ *     key. issue.fields.issuetype.name is a string.
+ *
+ *   textValue(issue, key, id, label?) -> string or null
+ *     null when Jira leaves the field out. Throws JiraFailure when the value is
+ *     not text.
  *
  *   cloudIdFor(deps, site) -> Promise<cloudId>
  *     Reads https://<site>/_edge/tenant_info (no credentials).
@@ -30,6 +48,8 @@
  *     project-not-found, project-not-visible, query-rejected or
  *     could-not-check. Two requests at most, no retry, no redirect following. A response body is never returned.
  */
+
+const { T2prError, PLACEHOLDER_TOKEN } = require('./config');
 
 const TIMEOUT_MS = 30000;
 
@@ -54,12 +74,33 @@ function scrubber(env) {
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-// No message quotes the response or an exception text, since either may echo
-// the credentials.
-async function getJson(deps, url, headers, what) {
+function credentials(env) {
+  const names = ['T2PR_JIRA_EMAIL', 'T2PR_JIRA_TOKEN'];
+  const missing = names.filter((name) => !String(env[name] || '').trim());
+  if (missing.length > 0) {
+    throw new T2prError('credentials-missing', `missing ${missing.join(' and ')}: set under env in .claude/settings.local.json`);
+  }
+  if (String(env.T2PR_JIRA_TOKEN).trim() === PLACEHOLDER_TOKEN) {
+    throw new T2prError('credentials-missing', 'T2PR_JIRA_TOKEN is still the setup placeholder: replace it in .claude/settings.local.json and start a new session');
+  }
+  return { email: env.T2PR_JIRA_EMAIL, token: env.T2PR_JIRA_TOKEN };
+}
+
+const redirected = (status, what) =>
+  new JiraFailure('redirect', status, `${what}: Jira answered with a redirect (HTTP ${status}), which is not followed`);
+const unavailable = (status, what) =>
+  new JiraFailure('unavailable', status, `${what}: Jira is unavailable or limiting requests (HTTP ${status})`);
+const refused = (status, what) =>
+  new JiraFailure('refused', status, `${what}: Jira refused the request or did not find it (HTTP ${status})`);
+const unreadable = (status, what) => new JiraFailure('unreadable', status, `${what}: unreadable response (HTTP ${status})`);
+
+// checkStatus(status) throws for a status that is not a success. No message
+// quotes the response or an exception text, since either may echo the
+// credentials.
+async function sendJson(deps, url, options, what, checkStatus) {
   let response;
   try {
-    response = await deps.request(url, { headers, timeoutMs: TIMEOUT_MS });
+    response = await deps.request(url, { ...options, timeoutMs: TIMEOUT_MS });
   } catch (error) {
     if (error && error.code === 'ETIMEDOUT') {
       throw new JiraFailure('network', undefined, `${what}: the request timed out`);
@@ -68,23 +109,39 @@ async function getJson(deps, url, headers, what) {
     throw new JiraFailure('network', undefined, `${what}: network error${code}`);
   }
   const { status, body } = response;
-  if (status >= 300 && status < 400) {
-    throw new JiraFailure('redirect', status, `${what}: Jira answered with a redirect (HTTP ${status}), which is not followed`);
-  }
-  if (status === 408 || status === 429 || status >= 500) {
-    throw new JiraFailure('unavailable', status, `${what}: Jira is unavailable or limiting requests (HTTP ${status})`);
-  }
-  if (status >= 400) {
-    throw new JiraFailure('refused', status, `${what}: Jira refused the request or did not find it (HTTP ${status})`);
-  }
+  checkStatus(status);
   let parsed;
   try {
-    parsed = status === 200 ? JSON.parse(body) : undefined;
+    parsed = JSON.parse(body);
   } catch {
     // Reported below.
   }
-  if (!isObject(parsed)) throw new JiraFailure('unreadable', status, `${what}: unreadable response (HTTP ${status})`);
+  if (!isObject(parsed)) throw unreadable(status, what);
   return parsed;
+}
+
+function getJson(deps, url, headers, what) {
+  return sendJson(deps, url, { headers }, what, (status) => {
+    if (status >= 300 && status < 400) throw redirected(status, what);
+    if (status === 408 || status === 429 || status >= 500) throw unavailable(status, what);
+    if (status >= 400) throw refused(status, what);
+    if (status !== 200) throw unreadable(status, what);
+  });
+}
+
+function postJson(deps, url, headers, payload, what) {
+  const options = {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  };
+  return sendJson(deps, url, options, what, (status) => {
+    if (status >= 300 && status < 400) throw redirected(status, what);
+    if (status === 408 || status >= 500) throw unavailable(status, what);
+    // 429 too: a rate-limited request is assumed to create nothing.
+    if (status >= 400) throw refused(status, what);
+    if (status < 200) throw unreadable(status, what);
+  });
 }
 
 async function cloudIdFor(deps, site) {
@@ -106,6 +163,37 @@ const authHeaders = (email, token) => ({
   Accept: 'application/json',
   Authorization: `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`,
 });
+
+async function readIssue(deps, { site, key, fieldIds, email, token }) {
+  const cloudId = await cloudIdFor(deps, site);
+  const what = `reading ${key} from ${site}`;
+  const issue = await getJson(
+    deps,
+    `https://api.atlassian.com/ex/jira/${cloudId}/rest/api/2/issue/${key}?fields=${fieldIds.join(',')}`,
+    authHeaders(email, token),
+    what,
+  );
+  // A moved issue answers to its old key with its new one.
+  if (typeof issue.key === 'string' && issue.key.toUpperCase() !== key) {
+    // Scrubbed before white space is collapsed, which could hide the token.
+    const scrub = scrubber({ T2PR_JIRA_EMAIL: email, T2PR_JIRA_TOKEN: token });
+    const returned = scrub(issue.key).replace(/[\p{Cc}\s]+/gu, ' ').trim();
+    throw new T2prError('key-mismatch', `asked for ${key} but Jira returned ${returned}: the issue may have moved`);
+  }
+  const { fields } = issue;
+  if (!isObject(fields) || !isObject(fields.issuetype) || typeof fields.issuetype.name !== 'string') {
+    throw new JiraFailure('unreadable', 200, `${what}: unreadable response (no issue type)`);
+  }
+  return { cloudId, issue };
+}
+
+function textValue(issue, key, id, label = id) {
+  const value = issue.fields[id];
+  // Jira may leave out a field the issue does not have.
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') throw new JiraFailure('unreadable', 200, `${key}: the field ${label} is not text`);
+  return value;
+}
 
 // The key is quoted because JQL rejects a bare reserved word, such as ORDER.
 function liveCheckPath(projectKey) {
@@ -180,9 +268,13 @@ async function liveCheck(deps, config, email, token) {
 module.exports = {
   JiraFailure,
   scrubber,
+  credentials,
   getJson,
+  postJson,
   cloudIdFor,
   authHeaders,
+  readIssue,
+  textValue,
   liveCheckPath,
   liveCheck,
 };

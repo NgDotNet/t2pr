@@ -5,25 +5,34 @@
  *
  *   node scripts/jira-fetch.js <KEY>      run from the repository root
  *
- * stdout: one JSON object { key, site, account, type, summary, description,
- *         environment, steps, truncated }. stderr: one line on failure.
+ * stdout: one JSON object { key, site, account, type, kind, summary, description,
+ *         environment, steps, ticketHash, questions, truncated }. kind is "bug"
+ *         or "feature". A feature also has criteria (text or null). questions
+ *         is null, or { file, countedRounds, canPost, reason, asked: [{ number,
+ *         text, state }] }. ticketHash is computed from the raw description and
+ *         criteria of a feature, or description, steps and environment of a
+ *         bug. See docs/designs/t2pr-start-features.md and
+ *         t2pr-start-interactive.md. stderr: one line on failure.
  * Exit codes: 0 success, 2 configuration or credentials missing (or a bad key),
  * 3 Jira refused the request or the issue was not found, 4 key does not belong
- * to the project, 5 not a bug, 6 network error, timeout, 429, 5xx or unreadable
- * response.
+ * to the project, 5 not a bug or an enabled feature type, 6 network error,
+ * timeout, 429, 5xx or unreadable response, 7 the saved questions
+ * (questions.json) or answers (answers.json) cannot be read.
  */
 
 const {
+  CONFIG_FILE,
   realDeps,
   T2prError,
   normalizeIssueKey,
   assertKeyInProject,
   loadConfig,
-  isBugType,
+  ticketKind,
   assertOriginMatches,
-  PLACEHOLDER_TOKEN,
 } = require('./lib/config');
-const { JiraFailure, scrubber, getJson, cloudIdFor, authHeaders } = require('./lib/jira');
+const { JiraFailure, scrubber, credentials, readIssue, textValue } = require('./lib/jira');
+const { stateFile, loadState, ticketHash, countedRounds, postingProblem } = require('./lib/questions');
+const { loadAnswers } = require('./lib/run-record');
 
 const MAX_FIELD_LENGTH = 30000;
 
@@ -33,20 +42,6 @@ class Failure extends Error {
     this.exitCode = exitCode;
   }
 }
-
-function credentials(env) {
-  const names = ['T2PR_JIRA_EMAIL', 'T2PR_JIRA_TOKEN'];
-  const missing = names.filter((name) => !String(env[name] || '').trim());
-  if (missing.length > 0) {
-    throw new Failure(2, `missing ${missing.join(' and ')}: set under env in .claude/settings.local.json`);
-  }
-  if (String(env.T2PR_JIRA_TOKEN).trim() === PLACEHOLDER_TOKEN) {
-    throw new Failure(2, 'T2PR_JIRA_TOKEN is still the setup placeholder: replace it in .claude/settings.local.json and start a new session');
-  }
-  return { email: env.T2PR_JIRA_EMAIL, token: env.T2PR_JIRA_TOKEN };
-}
-
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // Cuts to the limit without leaving half of a surrogate pair.
 function cut(text) {
@@ -66,40 +61,28 @@ async function fetchTicket(argv, deps, scrub) {
   assertKeyInProject(key, config.projectKey);
   const site = config.jiraSite;
 
-  const cloudId = await cloudIdFor(deps, site);
+  const fieldIds = ['issuetype', 'summary', 'description', 'environment'];
+  if (config.stepsField) fieldIds.push(config.stepsField);
+  // Asked for on every ticket, since the type is not known yet.
+  if (config.criteriaField && !fieldIds.includes(config.criteriaField)) fieldIds.push(config.criteriaField);
+  const { issue } = await readIssue(deps, { site, key, fieldIds, email, token });
 
-  const names = ['issuetype', 'summary', 'description', 'environment'];
-  if (config.stepsField) names.push(config.stepsField);
-  const issue = await getJson(
-    deps,
-    `https://api.atlassian.com/ex/jira/${cloudId}/rest/api/2/issue/${key}?fields=${names.join(',')}`,
-    authHeaders(email, token),
-    `reading ${key} from ${site}`,
-  );
-  // A moved issue answers to its old key with its new one.
-  if (typeof issue.key === 'string' && issue.key.toUpperCase() !== key) {
-    const returned = scrub(issue.key).replace(/[\p{Cc}\s]+/gu, ' ').trim();
-    throw new Failure(4, `asked for ${key} but Jira returned ${returned}: the issue may have moved`);
-  }
-  const { fields } = issue;
-  if (!isObject(fields) || !isObject(fields.issuetype) || typeof fields.issuetype.name !== 'string') {
-    throw new Failure(6, `reading ${key} from ${site}: unreadable response (no issue type)`);
-  }
-  const type = fields.issuetype.name;
-  if (!isBugType(type, config)) {
+  const type = issue.fields.issuetype.name;
+  const kind = ticketKind(type, config);
+  if (kind === null) {
     const shown = scrub(type).replace(/[\p{Cc}\s]+/gu, ' ').trim();
-    throw new Failure(5, `${key} has type "${shown}", which is not a bug: not supported yet`);
+    const reason =
+      config.featureTypes.length > 0
+        ? 'which is neither a bug nor a feature: not supported'
+        : `which is not a bug. If it is a feature, add its type to featureTypes in ${CONFIG_FILE} and run again`;
+    throw new Failure(5, `${key} has type "${shown}", ${reason}`);
   }
 
   const truncated = [];
+  const rawField = (name, id) => (id ? textValue(issue, key, id, id === name ? name : `${name} (${id})`) : null);
   const textField = (name, id) => {
-    // Jira may leave out a field the issue does not have.
-    const value = id && fields[id] !== undefined ? fields[id] : null;
+    const value = rawField(name, id);
     if (value === null) return null;
-    if (typeof value !== 'string') {
-      const label = id === name ? name : `${name} (${id})`;
-      throw new Failure(6, `${key}: the field ${label} is not text`);
-    }
     // Scrubbed before cutting, so that no part of the token is left at the end.
     const text = scrub(value);
     if (text.length <= MAX_FIELD_LENGTH) return text;
@@ -107,16 +90,52 @@ async function fetchTicket(argv, deps, scrub) {
     return cut(text);
   };
 
-  return {
+  const ticket = {
     key,
     site,
     account: scrub(email),
     type: scrub(type),
+    kind,
     summary: textField('summary', 'summary'),
     description: textField('description', 'description'),
     environment: textField('environment', 'environment'),
     steps: textField('steps', config.stepsField),
-    truncated,
+  };
+  let hash;
+  if (kind === 'feature') {
+    ticket.criteria = textField('criteria', config.criteriaField);
+    hash = ticketHash(rawField('description', 'description'), rawField('criteria', config.criteriaField));
+  } else {
+    hash = ticketHash(
+      rawField('description', 'description'),
+      rawField('steps', config.stepsField),
+      rawField('environment', 'environment'),
+    );
+  }
+  ticket.ticketHash = hash;
+  ticket.questions = savedQuestions(deps, key, hash, scrub);
+  return { ...ticket, truncated };
+}
+
+// What was already asked on this machine, or null.
+function savedQuestions(deps, key, hash, scrub) {
+  // Read first, so that a damaged file is reported even without questions.
+  const answers = loadAnswers(deps, key);
+  const state = loadState(deps, key);
+  if (state === null) return null;
+  const reason = postingProblem(state, hash, answers);
+  return {
+    file: stateFile(deps, key),
+    countedRounds: countedRounds(state).length,
+    canPost: reason === null,
+    reason,
+    asked: state.rounds.flatMap((round) =>
+      round.questions.map(({ number, text }) => ({
+        number,
+        text: scrub(text),
+        state: round.state === 'posting' ? 'unknown' : round.state,
+      })),
+    ),
   };
 }
 
@@ -137,7 +156,7 @@ async function run(argv, deps) {
       exitCode = error.kind === 'refused' || error.kind === 'redirect' ? 3 : 6;
       reason = error.message;
     } else if (error instanceof T2prError) {
-      exitCode = error.code === 'key-mismatch' ? 4 : 2;
+      exitCode = { 'key-mismatch': 4, 'state-invalid': 7, 'record-invalid': 7 }[error.code] || 2;
       reason = error.message;
     }
     deps.stderr(`${scrub(reason).replace(/[\r\n]+/g, ' ')}\n`);
