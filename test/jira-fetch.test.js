@@ -3,9 +3,11 @@
 const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const { run } = require('../scripts/jira-fetch');
+const { ticketHash } = require('../scripts/lib/questions');
 const {
   ENV,
   SITE,
@@ -31,14 +33,17 @@ function assertNoToken(deps) {
 describe('jira-fetch', () => {
   let repo;
   let stepsRepo;
+  let featureRepo;
 
   before(() => {
     repo = createRepo();
     stepsRepo = createRepo({ config: { stepsField: 'customfield_1', bugTypes: ['Defect'] } });
+    featureRepo = createRepo({ config: { featureTypes: ['Story'], criteriaField: 'customfield_2' } });
   });
   after(() => {
     repo.cleanup();
     stepsRepo.cleanup();
+    featureRepo.cleanup();
   });
 
   // Runs the script and checks what must hold for every run.
@@ -64,10 +69,13 @@ describe('jira-fetch', () => {
       site: SITE,
       account: ENV.T2PR_JIRA_EMAIL,
       type: 'Bug',
+      kind: 'bug',
       summary: 'Total is wrong',
       description: 'Adding two items shows the price of one. It should show the sum.',
       environment: 'prod',
       steps: null,
+      ticketHash: ticketHash('Adding two items shows the price of one. It should show the sum.', null, 'prod'),
+      questions: null,
       truncated: [],
     });
     const [tenant, issue] = result.request.calls;
@@ -319,6 +327,128 @@ describe('jira-fetch', () => {
       },
     });
     assert.equal(result.code, 6);
+  });
+
+  const stateName = '.t2pr/runs/APP-12/questions.json';
+  const answersName = '.t2pr/runs/APP-12/answers.json';
+  const round = (state, numbers = [1], hash = 'old') => ({
+    state,
+    time: '2026-12-18T00:00:00.000Z',
+    ticketHash: hash,
+    commentId: null,
+    questions: numbers.map((number) => ({ number, text: `Question ${number}?` })),
+  });
+  // Reads a story from featureRepo with the given rounds saved.
+  async function fetchStory(t, rounds, issue = {}) {
+    t.after(() => fs.rmSync(path.join(featureRepo.dir, stateName), { force: true }));
+    if (rounds) featureRepo.write(stateName, typeof rounds === 'string' ? rounds : JSON.stringify({ rounds }));
+    return fetch({ cwd: featureRepo.dir, issue: { type: 'story', ...issue } });
+  }
+
+  test('a feature gets kind, criteria and questions', async (t) => {
+    const result = await fetchStory(t, null, { customfield_2: 'The total is shown' });
+    assert.equal(result.code, 0);
+    const ticket = result.json();
+    assert.equal(ticket.kind, 'feature');
+    assert.equal(ticket.criteria, 'The total is shown');
+    assert.equal(ticket.questions, null);
+    assert.match(result.request.calls[1].url, /environment,customfield_2$/);
+
+    const without = createRepo({ config: { featureTypes: ['Story'] } });
+    t.after(without.cleanup);
+    const plain = await fetch({ cwd: without.dir, issue: { type: 'Story', customfield_2: 'x' } });
+    assert.equal(plain.code, 0);
+    assert.equal(plain.json().criteria, null);
+    assert.match(plain.request.calls[1].url, /environment$/);
+  });
+
+  test('criteria is cut, named and checked like the other fields', async (t) => {
+    const long = await fetchStory(t, null, { customfield_2: 'c'.repeat(30001) });
+    assert.deepEqual(long.json().truncated, ['criteria']);
+    assert.equal(long.json().criteria.length, 30000);
+    const bad = await fetchStory(t, null, { customfield_2: { type: 'doc' } });
+    assert.equal(bad.code, 6);
+    assert.match(bad.deps.err(), /criteria \(customfield_2\) is not text/);
+  });
+
+  test('exit 5 names both kinds when features are on, and names featureTypes when they are off', async (t) => {
+    const on = await fetchStory(t, null, { type: 'Task' });
+    assert.equal(on.code, 5);
+    assert.equal(on.deps.err(), 'APP-12 has type "Task", which is neither a bug nor a feature: not supported\n');
+    const off = await fetch({ issue: { type: 'Story' } });
+    assert.equal(
+      off.deps.err(),
+      'APP-12 has type "Story", which is not a bug. If it is a feature, add its type to featureTypes in .t2pr.json and run again\n',
+    );
+  });
+
+  test('questions reports each saved state', async (t) => {
+    for (const [state, shown, counted, canPost] of [
+      ['posted', 'posted', 1, true],
+      ['refused', 'refused', 0, true],
+      ['unknown', 'unknown', 1, false],
+      ['posting', 'unknown', 1, false],
+    ]) {
+      const { questions } = (await fetchStory(t, [round(state, [1, 2])])).json();
+      assert.equal(path.resolve(questions.file), path.join(featureRepo.dir, stateName));
+      assert.equal(questions.countedRounds, counted, state);
+      assert.equal(questions.canPost, canPost, state);
+      assert.equal(questions.reason === null, canPost, state);
+      assert.deepEqual(questions.asked, [
+        { number: 1, text: 'Question 1?', state: shown },
+        { number: 2, text: 'Question 2?', state: shown },
+      ]);
+    }
+  });
+
+  test('a refused round after a posted one', async (t) => {
+    const { questions } = (await fetchStory(t, [round('posted', [1]), round('refused', [2])])).json();
+    assert.equal(questions.countedRounds, 1);
+    assert.equal(questions.canPost, true);
+    assert.deepEqual(questions.asked.map((q) => [q.number, q.state]), [[1, 'posted'], [2, 'refused']]);
+  });
+
+  test('an unchanged ticket cannot get another round', async (t) => {
+    const hash = ticketHash('text', 'criteria');
+    const issue = { description: 'text', customfield_2: 'criteria' };
+    const same = (await fetchStory(t, [round('posted', [1], hash)], issue)).json().questions;
+    assert.equal(same.canPost, false);
+    assert.match(same.reason, /not changed/);
+    const changed = (await fetchStory(t, [round('posted', [1], hash)], { ...issue, customfield_2: 'new' })).json();
+    assert.equal(changed.questions.canPost, true);
+  });
+
+  test('exit 7: the saved questions cannot be read, for a bug too', async (t) => {
+    const result = await fetchStory(t, '{ nope');
+    assert.equal(result.code, 7);
+    assert.match(result.deps.err(), /questions\.json: not valid JSON/);
+    const bug = await fetchStory(t, '{ nope', { type: 'Bug', customfield_2: { type: 'doc' } });
+    assert.equal(bug.code, 7);
+  });
+
+  test('a bug gets the ticket hash and its questions, without criteria', async (t) => {
+    const bug = await fetchStory(t, [round('posted', [1])], { type: 'Bug', environment: 'prod', customfield_2: { type: 'doc' } });
+    assert.equal(bug.code, 0);
+    const ticket = bug.json();
+    assert.equal(ticket.kind, 'bug');
+    assert.ok(!('criteria' in ticket));
+    assert.equal(ticket.ticketHash, ticketHash('Adding two items shows the price of one. It should show the sum.', null, 'prod'));
+    assert.deepEqual(ticket.questions.asked, [{ number: 1, text: 'Question 1?', state: 'posted' }]);
+  });
+
+  test('saved answers settle a round', async (t) => {
+    t.after(() => fs.rmSync(path.join(featureRepo.dir, answersName), { force: true }));
+    featureRepo.write(answersName, JSON.stringify({ version: 1, answers: [{ question: 'Question 1?', answer: 'No', postedNumber: 1, time: 't' }] }));
+    const { questions } = (await fetchStory(t, [round('unknown', [1])])).json();
+    assert.equal(questions.canPost, true);
+  });
+
+  test('exit 7: an unreadable answers file, also without a question file', async (t) => {
+    t.after(() => fs.rmSync(path.join(featureRepo.dir, answersName), { force: true }));
+    featureRepo.write(answersName, '{ nope');
+    const result = await fetchStory(t, null);
+    assert.equal(result.code, 7);
+    assert.match(result.deps.err(), /answers\.json: not valid JSON/);
   });
 
   test('the command line sets the exit code', () => {

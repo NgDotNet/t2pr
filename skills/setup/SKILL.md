@@ -28,15 +28,19 @@ Set up `/t2pr:start` in this project. A script, `setup.js`, validates and writes
 2. If `existing.config.state` is not `absent`, ask one question: "Already configured. Replace it?" List `unknownFields` (a replace discards them). If no, stop and point to `/t2pr:doctor`. If yes, continue with `replaceExisting: true`. If `tracked` is not empty, show the `git rm --cached` command for the user to run and stop.
 3. Show `gitRemote`, `gitHost`, `defaultBranch` and `emailSuggestion` and ask the user to confirm them. Ask for `gitHost` (`github` or `gitlab`) or `defaultBranch` when they are null. The Atlassian account email is often different from the git email: ask which to use.
 4. Ask for the Jira site (`name.atlassian.net`), the project key, the test command, and optionally a setup command (prepares a fresh worktree, such as `npm ci`).
-5. Ask whether to add Claude Code allow rules for the setup and test commands, showing each exact command string. Never offer one for `git push`; the script refuses commands it should not pre-approve.
-6. Run the script with the answers as one JSON object on stdin, with this heredoc form:
+5. Ask whether `/t2pr:start` should also build feature tickets, not only fix bugs. The default is no.
+   - If `keptOptionalFields` has `featureTypes`, features are already on: ask whether to keep, change or turn off that setting. To keep it, leave `featureTypes` and `criteriaField` out of the answers. To turn it off, pass `"featureTypes":[]`.
+   - If yes, ask which Jira issue types are features, with the exact names Jira shows, such as `Story`. Then ask whether acceptance criteria (the checks a feature must pass) are in a custom field; if so, ask for its id, such as `customfield_10042`. If they are in the description, leave `criteriaField` out, or pass `""` to remove one already set.
+   - If no, leave both out.
+6. Ask whether to add Claude Code allow rules for the setup and test commands, showing each exact command string. Never offer one for `git push`; the script refuses commands it should not pre-approve.
+7. Run the script with the answers as one JSON object on stdin, with this heredoc form:
 
    ```
    node "${CLAUDE_PLUGIN_ROOT}/scripts/setup.js" <<'JSON'
-   {"jiraSite":"...","projectKey":"...","gitRemote":"...","gitHost":"...","defaultBranch":"...","testCommand":"...","setupCommand":"...","email":"...","replaceExisting":false,"allowSetupCommand":true,"allowTestCommand":true}
+   {"jiraSite":"...","projectKey":"...","gitRemote":"...","gitHost":"...","defaultBranch":"...","testCommand":"...","setupCommand":"...","featureTypes":["Story"],"criteriaField":"customfield_10042","email":"...","replaceExisting":false,"allowSetupCommand":true,"allowTestCommand":true}
    JSON
    ```
 
-   Add `confirmEmailChange: true` only if the user confirms replacing a different email already in the settings file.
-7. Show the script's output, including its four numbered next steps, in order. If it refused, show every message and let the user fix the answers.
-8. Remind the user: setup does not check that Jira works; `/t2pr:doctor` does, after the restart.
+   Leave out `featureTypes` and `criteriaField` as step 5 says. Add `confirmEmailChange: true` only if the user confirms replacing a different email already in the settings file.
+8. Show the script's output, including its four numbered next steps, in order. If it refused, show every message and let the user fix the answers.
+9. Remind the user: setup does not check that Jira works; `/t2pr:doctor` does, after the restart.

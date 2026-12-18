@@ -11,8 +11,9 @@
  *     exec(file, args, { cwd }) -> { code, stdout, stderr }
  *       Synchronous, no shell. code is 127 when the program is missing. It does
  *       not throw for a failing program.
- *     request(url, { headers, timeoutMs }) -> Promise<{ status, headers, body }>
- *       HTTPS GET. body is a string. Redirects are returned, not followed.
+ *     request(url, { method, headers, body, timeoutMs }) -> Promise<{ status, headers, body }>
+ *       HTTPS, GET by default. Both bodies are strings; Content-Length is set
+ *       when one is sent. Redirects are returned, not followed.
  *       Rejects on network errors and on timeout (error.code 'ETIMEDOUT').
  *     readStdin() -> string
  *       Synchronous read of standard input as UTF-8, without a leading BOM.
@@ -41,6 +42,11 @@
  *     One spelling for a folder (symlinks, Windows short names, separators and
  *     letter case resolved), for comparing two paths.
  *
+ *   writeAtomic(fsx, target, content, tmpDir, leftovers) -> void
+ *     Writes a temporary file in tmpDir and renames it to target, creating both
+ *     folders. fsx is node:fs or a stand-in. A temporary file that cannot be
+ *     removed is added to the list leftovers. Throws when the write fails.
+ *
  *   T2prError(code, reason, failures?)
  *     The error thrown by every function below. message === reason, one line.
  *     failures is a list of strings (every problem found), [reason] by default.
@@ -51,6 +57,11 @@
  *       'config-invalid'  .t2pr.json is not valid JSON or a field is wrong
  *       'git-failed'      git is missing or a git command failed
  *       'remote-mismatch' origin's fetch or push address is not gitRemote
+ *       'credentials-missing' the Jira email or token is not set (lib/jira.js)
+ *       'state-invalid'   the saved questions cannot be read (lib/questions.js)
+ *       'record-invalid'  a saved file of the run folder is damaged (lib/run-record.js)
+ *       'run-superseded'  the run id is not the current one (lib/run-record.js)
+ *       'worktree-invalid' the ticket's worktree is not its own (lib/run-record.js)
  *
  *   normalizeIssueKey(input) -> 'APP-12'
  *     Trims and uppercases. Throws 'invalid-key'.
@@ -67,13 +78,17 @@
  *
  *   validateConfig(value) -> config
  *     value is the parsed JSON. Returns a new object with every field present:
- *     setupCommand and stepsField are null when absent, bugTypes defaults to
- *     ['Bug'], extraProtectedPaths to [], titleTemplate to
- *     'fix: {summary} [{key}]', prBody to 'empty'. Throws 'config-invalid' with one
- *     entry in failures for each bad or unknown field.
+ *     setupCommand, stepsField and criteriaField are null when absent, bugTypes
+ *     defaults to ['Bug'], featureTypes, extraProtectedPaths and translationPaths to [],
+ *     titleTemplate to 'fix: {summary} [{key}]', featureTitleTemplate to
+ *     'feat: {summary} [{key}]', prBody to 'empty'. Throws 'config-invalid' with
+ *     one entry in failures for each bad or unknown field, and for a name in
+ *     both bugTypes and featureTypes.
  *
  *   isBugType(typeName, config) -> boolean
  *     True when typeName is in config.bugTypes, ignoring letter case.
+ *
+ *   ticketKind(typeName, config) -> 'bug', 'feature' or null
  *
  *   assertOriginMatches(deps, gitRemote) -> void
  *     Both the fetch and the push address of origin must be exactly gitRemote,
@@ -86,6 +101,25 @@
  *
  *   findProtectedPaths(paths, extraProtectedPaths = []) -> array
  *     The protected members of paths, unchanged and in order.
+ *
+ *   TRANSLATION_PATHS -> frozen array of the built-in translation patterns
+ *
+ *   countFiles({ files, newTestFiles }, translationPaths = []) -> { countedFiles, translations }
+ *     Adds TRANSLATION_PATHS to translationPaths. translations: the members of
+ *     both lists that are translations. countedFiles: the members of files that
+ *     are neither translations nor new test files. Both without duplicates.
+ *     Spec: docs/designs/t2pr-start-interactive.md, "Counting files".
+ *
+ *   runFile(deps, key, name) -> ROOT/.t2pr/runs/KEY/<name>
+ *   worktreePath(deps, key) -> ROOT/.t2pr/worktrees/KEY
+ *     ROOT is the main checkout. Every script that uses the run folder or the
+ *     ticket's worktree builds the path here.
+ *
+ *   runGit(deps, args, { cwd = deps.cwd, noReplace = false }) -> { code, stdout, stderr }
+ *     Runs git without throwing. noReplace adds --no-replace-objects, so that a
+ *     replace ref cannot hide a commit.
+ *
+ *   gitError(args, result) -> T2prError 'git-failed' for a failed runGit result
  */
 
 const childProcess = require('node:child_process');
@@ -161,14 +195,16 @@ function exec(file, args, options = {}) {
 }
 
 function request(url, options = {}) {
-  const { headers = {}, timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  const { method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  const headers = { ...options.headers };
+  if (body !== undefined) headers['Content-Length'] = Buffer.byteLength(body, 'utf8');
   return new Promise((resolve, reject) => {
     let timer;
     const fail = (error) => {
       clearTimeout(timer);
       reject(error);
     };
-    const req = https.request(url, { method: 'GET', headers }, (res) => {
+    const req = https.request(url, { method, headers }, (res) => {
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('error', fail);
@@ -190,7 +226,7 @@ function request(url, options = {}) {
       fail(error);
       req.destroy();
     }, timeoutMs);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -209,6 +245,34 @@ function readStdin() {
 function canonical(folder) {
   const real = fs.realpathSync.native(folder);
   return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+// ---------------------------------------------------------------- files
+
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+function writeAtomic(fsx, target, content, tmpDir, leftovers) {
+  fsx.mkdirSync(tmpDir, { recursive: true });
+  fsx.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = path.join(tmpDir, `${path.basename(target)}.${process.pid}.tmp`);
+  try {
+    fsx.writeFileSync(tmp, content, 'utf8');
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        fsx.renameSync(tmp, target);
+        return;
+      } catch (error) {
+        if (attempt >= 3 || (error.code !== 'EPERM' && error.code !== 'EBUSY')) throw error;
+        sleep(50 * attempt);
+      }
+    }
+  } finally {
+    try {
+      fsx.unlinkSync(tmp);
+    } catch (error) {
+      if (error.code !== 'ENOENT') leftovers.push(tmp);
+    }
+  }
 }
 
 function realDeps() {
@@ -264,6 +328,7 @@ function isBranchName(value) {
 }
 
 const DEFAULT_TITLE_TEMPLATE = 'fix: {summary} [{key}]';
+const DEFAULT_FEATURE_TITLE_TEMPLATE = 'feat: {summary} [{key}]';
 
 // The text outside {summary} and {key} must be safe inside the double quotes
 // the skill puts around the title in `git commit -m` and `--title`.
@@ -273,6 +338,13 @@ function isTitleTemplate(value) {
   const literal = value.split('{summary}').join('').split('{key}').join('');
   return /^[A-Za-z0-9 .,:_()[\]-]*$/.test(literal);
 }
+
+const isTypeList = (value) => isTextList(value) && value.length > 0;
+const isCustomField = (value) => typeof value === 'string' && /^customfield_[0-9]+$/.test(value);
+const TYPE_LIST = 'a non-empty list of type names';
+const CUSTOM_FIELD = 'a custom field id such as customfield_10042';
+const TITLE_TEMPLATE =
+  'one line with {summary} and {key}, no other braces, only letters, digits, spaces and . , : - _ ( ) [ ], not starting with "-"';
 
 // name: [required, test, what it must be]
 const FIELDS = {
@@ -296,18 +368,18 @@ const FIELDS = {
   defaultBranch: [true, isBranchName, 'a branch name'],
   testCommand: [true, isText, 'a non-empty string'],
   setupCommand: [false, isText, 'a non-empty string'],
-  bugTypes: [false, (v) => isTextList(v) && v.length > 0, 'a non-empty list of type names'],
-  stepsField: [
-    false,
-    (v) => typeof v === 'string' && /^customfield_[0-9]+$/.test(v),
-    'a custom field id such as customfield_10042',
-  ],
+  bugTypes: [false, isTypeList, TYPE_LIST],
+  featureTypes: [false, isTypeList, TYPE_LIST],
+  stepsField: [false, isCustomField, CUSTOM_FIELD],
+  criteriaField: [false, isCustomField, CUSTOM_FIELD],
   extraProtectedPaths: [false, isTextList, 'a list of path patterns'],
-  titleTemplate: [
+  translationPaths: [
     false,
-    isTitleTemplate,
-    'one line with {summary} and {key}, no other braces, only letters, digits, spaces and . , : - _ ( ) [ ], not starting with "-"',
+    (v) => isTextList(v) && v.every(isNarrowPattern),
+    'a list of path patterns, none made only of "*", "**", "." and separators',
   ],
+  titleTemplate: [false, isTitleTemplate, TITLE_TEMPLATE],
+  featureTitleTemplate: [false, isTitleTemplate, TITLE_TEMPLATE],
   prBody: [false, (v) => v === 'empty' || v === 'full', '"empty" or "full"'],
 };
 
@@ -328,6 +400,16 @@ function validateConfig(value) {
       failures.push(`${name} must be ${expected}`);
     }
   }
+  const bugTypes = has('bugTypes') ? value.bugTypes : ['Bug'];
+  const featureTypes = has('featureTypes') ? value.featureTypes : [];
+  if (isTypeList(bugTypes) && isTextList(featureTypes)) {
+    const bugs = bugTypes.map((name) => name.toLowerCase());
+    for (const name of featureTypes) {
+      if (bugs.includes(name.toLowerCase())) {
+        failures.push(`featureTypes and bugTypes both contain ${JSON.stringify(name)}`);
+      }
+    }
+  }
   // A misspelled optional field would otherwise be dropped without a word.
   for (const name of Object.keys(value)) {
     if (!Object.prototype.hasOwnProperty.call(FIELDS, name)) {
@@ -343,10 +425,14 @@ function validateConfig(value) {
     defaultBranch: value.defaultBranch,
     testCommand: value.testCommand,
     setupCommand: has('setupCommand') ? value.setupCommand : null,
-    bugTypes: has('bugTypes') ? [...value.bugTypes] : ['Bug'],
+    bugTypes: [...bugTypes],
+    featureTypes: [...featureTypes],
     stepsField: has('stepsField') ? value.stepsField : null,
+    criteriaField: has('criteriaField') ? value.criteriaField : null,
     extraProtectedPaths: has('extraProtectedPaths') ? [...value.extraProtectedPaths] : [],
+    translationPaths: has('translationPaths') ? [...value.translationPaths] : [],
     titleTemplate: has('titleTemplate') ? value.titleTemplate : DEFAULT_TITLE_TEMPLATE,
+    featureTitleTemplate: has('featureTitleTemplate') ? value.featureTitleTemplate : DEFAULT_FEATURE_TITLE_TEMPLATE,
     prBody: has('prBody') ? value.prBody : 'empty',
   };
 }
@@ -355,6 +441,13 @@ function isBugType(typeName, config) {
   if (typeof typeName !== 'string') return false;
   const wanted = typeName.toLowerCase();
   return config.bugTypes.some((name) => name.toLowerCase() === wanted);
+}
+
+function ticketKind(typeName, config) {
+  if (isBugType(typeName, config)) return 'bug';
+  if (typeof typeName !== 'string') return null;
+  const wanted = typeName.toLowerCase();
+  return config.featureTypes.some((name) => name.toLowerCase() === wanted) ? 'feature' : null;
 }
 
 // ---------------------------------------------------------------- git
@@ -370,8 +463,8 @@ function redact(text) {
 
 const oneLine = (text) => redact(String(text)).replace(/\s+/g, ' ').trim().slice(0, 500);
 
-function runGit(deps, args) {
-  return deps.exec('git', args, { cwd: deps.cwd });
+function runGit(deps, args, { cwd = deps.cwd, noReplace = false } = {}) {
+  return deps.exec('git', noReplace ? ['--no-replace-objects', ...args] : args, { cwd });
 }
 
 function gitError(args, result) {
@@ -486,24 +579,78 @@ function segmentsMatch(pattern, names) {
   return names.length > 0 && nameMatches(first, names[0]) && segmentsMatch(rest, names.slice(1));
 }
 
-function isProtectedPath(filePath, extraProtectedPaths = []) {
+function matchesAny(filePath, patterns) {
   const names = segments(filePath);
   if (names.length === 0) return false;
-  return [...PROTECTED_PATHS, ...extraProtectedPaths].some((pattern) => {
+  return patterns.some((pattern) => {
     const parts = segments(pattern);
     // Every pattern may match at any depth.
     return parts.length > 0 && segmentsMatch(['**', ...parts], names);
   });
 }
 
+function isProtectedPath(filePath, extraProtectedPaths = []) {
+  return matchesAny(filePath, [...PROTECTED_PATHS, ...extraProtectedPaths]);
+}
+
 function findProtectedPaths(paths, extraProtectedPaths = []) {
   return paths.filter((filePath) => isProtectedPath(filePath, extraProtectedPaths));
+}
+
+// ---------------------------------------------------------------- translations
+
+const TRANSLATION_FOLDERS = ['locales', 'locale', 'i18n', 'l10n', 'lang', 'translations'];
+const TRANSLATION_EXTENSIONS = ['json', 'yml', 'yaml', 'properties'];
+
+const TRANSLATION_PATHS = Object.freeze([
+  // By type
+  '*.arb', '*.po', '*.pot', '*.xlf', '*.xliff', '*.resx',
+  // By folder: only data files, so that code in an i18n folder is still counted
+  ...TRANSLATION_FOLDERS.flatMap((folder) => TRANSLATION_EXTENSIONS.map((ext) => `${folder}/**/*.${ext}`)),
+  // By platform
+  '*.lproj/*.strings', '*.lproj/*.stringsdict', 'values/strings.xml', 'values-*/strings.xml',
+]);
+
+// A pattern that would match every file, such as "**" or "./**", is refused.
+function isNarrowPattern(pattern) {
+  const names = segments(pattern);
+  return names.length > 0 && !names.every((name) => /^\*+$/.test(name));
+}
+
+const samePath = (filePath) => filePath.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+
+function unique(list) {
+  const seen = new Set();
+  return list.filter((each) => {
+    const name = samePath(each);
+    if (seen.has(name)) return false;
+    seen.add(name);
+    return true;
+  });
+}
+
+function countFiles({ files, newTestFiles = [] }, translationPaths = []) {
+  const patterns = [...TRANSLATION_PATHS, ...translationPaths];
+  const translations = unique([...files, ...newTestFiles].filter((each) => matchesAny(each, patterns)));
+  const left = new Set([...translations, ...newTestFiles].map(samePath));
+  return { countedFiles: unique(files.filter((each) => !left.has(samePath(each)))), translations };
+}
+
+// ---------------------------------------------------------------- run folder
+
+function runFile(deps, key, name) {
+  return path.join(mainCheckout(deps), '.t2pr', 'runs', key, name);
+}
+
+function worktreePath(deps, key) {
+  return path.join(mainCheckout(deps), '.t2pr', 'worktrees', key);
 }
 
 module.exports = {
   realDeps,
   stripBom,
   canonical,
+  writeAtomic,
   PLACEHOLDER_TOKEN,
   CONFIG_FILE,
   SETTINGS_FILE,
@@ -518,8 +665,15 @@ module.exports = {
   loadConfig,
   validateConfig,
   isBugType,
+  ticketKind,
   assertOriginMatches,
   PROTECTED_PATHS,
   isProtectedPath,
   findProtectedPaths,
+  TRANSLATION_PATHS,
+  countFiles,
+  runFile,
+  worktreePath,
+  runGit,
+  gitError,
 };

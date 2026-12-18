@@ -8,8 +8,10 @@
  *   node scripts/setup.js         < answers  validate, then write
  *
  * Answers are one JSON object on stdin: jiraSite, projectKey, testCommand,
- * setupCommand?, gitRemote, gitHost, defaultBranch, email, confirmEmailChange?,
- * replaceExisting?, allowSetupCommand?, allowTestCommand?.
+ * setupCommand?, featureTypes?, criteriaField?, gitRemote, gitHost,
+ * defaultBranch, email, confirmEmailChange?, replaceExisting?,
+ * allowSetupCommand?, allowTestCommand?. An absent featureTypes or
+ * criteriaField keeps the value already in the file; [] or "" removes it.
  *
  * Exit 0 done or nothing to change, 2 refused or invalid input (nothing
  * written), 1 an I/O error while writing (the output lists what was written).
@@ -28,6 +30,7 @@ const {
   stripBom,
   oneLine,
   redact,
+  writeAtomic,
   FIELDS,
   PLACEHOLDER_TOKEN,
   CONFIG_FILE,
@@ -36,7 +39,17 @@ const {
 } = require('./lib/config');
 const { tokenState, allowRuleProblem } = require('./lib/checks');
 
-const OPTIONAL_KEPT = ['bugTypes', 'stepsField', 'extraProtectedPaths', 'titleTemplate', 'prBody'];
+const OPTIONAL_KEPT = [
+  'bugTypes',
+  'featureTypes',
+  'stepsField',
+  'criteriaField',
+  'extraProtectedPaths',
+  'translationPaths',
+  'titleTemplate',
+  'featureTitleTemplate',
+  'prBody',
+];
 const TMP_DIR = '.t2pr/tmp';
 
 class Refusal extends Error {
@@ -239,6 +252,17 @@ function plan(deps, answers, rawInput) {
     testCommand: answers.testCommand,
   };
   for (const name of OPTIONAL_KEPT) if (has(existingRaw, name)) candidate[name] = existingRaw[name];
+  // Unlike the other optional fields, the interview asks for these two.
+  if (has(answers, 'featureTypes')) {
+    const types = answers.featureTypes;
+    if (Array.isArray(types) && types.length === 0) delete candidate.featureTypes;
+    else candidate.featureTypes = Array.isArray(types) ? types.map((v) => (typeof v === 'string' ? v.trim() : v)) : types;
+  }
+  if (has(answers, 'criteriaField')) {
+    const field = typeof answers.criteriaField === 'string' ? answers.criteriaField.trim() : answers.criteriaField;
+    if (field === '') delete candidate.criteriaField;
+    else candidate.criteriaField = field;
+  }
   const dropped = Object.keys(existingRaw).filter((name) => !has(FIELDS, name));
   if (dropped.length > 0) notes.push(`a replace discards unknown fields: ${dropped.join(', ')}`);
 
@@ -331,32 +355,6 @@ function plan(deps, answers, rawInput) {
 
 // ---------------------------------------------------------------- writing
 
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-function writeAtomic(fsx, target, content, tmpDir, leftovers) {
-  fsx.mkdirSync(tmpDir, { recursive: true });
-  fsx.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = path.join(tmpDir, `${path.basename(target)}.${process.pid}.tmp`);
-  try {
-    fsx.writeFileSync(tmp, content, 'utf8');
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        fsx.renameSync(tmp, target);
-        return;
-      } catch (error) {
-        if (attempt >= 3 || (error.code !== 'EPERM' && error.code !== 'EBUSY')) throw error;
-        sleep(50 * attempt);
-      }
-    }
-  } finally {
-    try {
-      fsx.unlinkSync(tmp);
-    } catch (error) {
-      if (error.code !== 'ENOENT') leftovers.push(tmp);
-    }
-  }
-}
-
 function apply(deps, p) {
   const fsx = deps.fs || fs;
   const leftovers = [];
@@ -421,7 +419,7 @@ function summary(p, leftovers) {
   for (const tmp of leftovers) lines.push(`a temporary file was left behind: ${tmp}`);
   lines.push(
     'Setup does not check that Jira works: /t2pr:doctor does.',
-    'Optional fields (bugTypes, stepsField, extraProtectedPaths, titleTemplate, prBody) use defaults: see docs/start-setup.md.',
+    `Optional fields (${OPTIONAL_KEPT.join(', ')}) use defaults: see docs/start-setup.md.`,
     '',
     'Next:',
     '1. Create a Jira API token with scope read:jira-work and an expiry date: https://id.atlassian.com/manage-profile/security/api-tokens',

@@ -1,7 +1,7 @@
 # t2pr Blueprint
 
 ## System Overview
-`t2pr` (version 0.1.0) is a plugin of engineering workflow skills [`.claude-plugin/plugin.json:name`, `version`, `description`]. Each skill is a `skills/<name>/SKILL.md` file of instructions, and configuration is in JSON. The only program code is the Node.js scripts in `scripts/`, which `start` uses, with tests in `test/`; they use the standard library only [`docs/designs/t2pr-start.md:Shared definitions`]. `.mcp.json` configures the external tool servers. The human-written introduction and examples are in [README.md](./README.md).
+`t2pr` (version 0.3.0) is a plugin of engineering workflow skills [`.claude-plugin/plugin.json:name`, `version`, `description`]. Each skill is a `skills/<name>/SKILL.md` file of instructions, and configuration is in JSON. The only program code is the Node.js scripts in `scripts/`, which `start` uses, with tests in `test/`; they use the standard library only [`docs/designs/t2pr-start.md:Shared definitions`]. `.mcp.json` configures the external tool servers. The human-written introduction and examples are in [README.md](./README.md).
 
 ## Local Interface & Invariants
 
@@ -17,13 +17,18 @@
 - Connector sections refer to tools by `~~category`, and any server in the category works [`CONNECTORS.md:How tool references work`]. Some skill text still names products: PagerDuty/Opsgenie [`skills/incident-response/SKILL.md:If Connectors Available`] and Slack [`skills/standup/SKILL.md:Tips`].
 - No server is preconfigured for `~~monitoring`, `~~incident management` or `~~CI/CD` [`CONNECTORS.md:Connectors for this plugin`].
 - `start` uses no connector [`CONNECTORS.md:Connectors`].
-- `publish.js` is the only script that pushes. It pushes one commit to a new branch and opens a draft, and refuses protected files and the Jira token [`scripts/publish.js`, `scripts/lib/config.js:PROTECTED_PATHS`].
+- `publish.js` is the only script that pushes. It pushes one commit per part (one to four) to a new branch in one push and opens a draft. It pushes only the commits that the ticket's record (`.t2pr/runs/<KEY>/run.json`) names, with the current run id, and refuses each commit that touches a protected file or holds the Jira token [`scripts/publish.js`, `scripts/lib/run-record.js`, `scripts/lib/config.js:PROTECTED_PATHS`].
+- `jira-questions.js` is the only script that writes to Jira. It posts question comments on bug and feature tickets, only after the user approves the exact comment from `--preview`, and at most two rounds for a ticket on one machine [`scripts/jira-questions.js`, `scripts/lib/questions.js`, `skills/start/SKILL.md:Ask and post`].
+- `start` asks the user its open questions in the session, and treats a dismissed or timed-out question as no answer: it then stops and posts, approves and discards nothing [`skills/start/SKILL.md:Asking the user`].
+- Each ticket's saved state is in its run folder `.t2pr/runs/<KEY>/`: `run.json` and `answers.json` are written only by `run-state.js` (and `publish.js`, `discard-work.js` through `lib/run-record.js`), `questions.json` only by `jira-questions.js` [`scripts/run-state.js`, `scripts/lib/run-record.js`].
+- Unfinished work is removed only by `discard-work.js`, which first saves it under `refs/t2pr/saved/<KEY>/<time>` and is not pre-approved [`scripts/discard-work.js`, `skills/start/SKILL.md:allowed-tools`].
+- Feature tickets stop unless `.t2pr.json` sets `featureTypes` [`scripts/jira-fetch.js`, `scripts/lib/config.js:ticketKind`].
 - `start` settings are read from the local `.t2pr.json` in the main checkout, which git ignores [`scripts/lib/config.js:loadConfig`].
 
 ### Side Effects
 - The `slack` server uses OAuth with a fixed client ID and callback port 3118 [`.mcp.json:mcpServers.slack.oauth`].
 - Invoking `start` registers a hook that blocks recognized direct push and merge commands and every connector (MCP) tool. The guard stays active for the rest of the session, until exit, `/clear` or `/resume` [`skills/start/SKILL.md:hooks`, `scripts/guard.js`, `docs/designs/t2pr-start.md:Risks and Limits`].
-- `start` creates the local branch `t2pr/<KEY>` and writes a worktree and reports under `.t2pr/` in the target repository [`skills/start/SKILL.md`].
+- `start` creates the local branch `t2pr/<KEY>` and writes a worktree and the run folder `.t2pr/runs/<KEY>/` under `.t2pr/` in the target repository. A continued run can save discarded work as hidden references `refs/t2pr/saved/<KEY>/<time>`, kept until the user deletes them [`skills/start/SKILL.md`, `scripts/discard-work.js`].
 
 ## Subdirectories & System Boundaries
 
@@ -38,7 +43,7 @@
 | `standup` | [SKILL.md](./skills/standup/SKILL.md) | `[yesterday \| today \| blockers]` | Formats recent activity as yesterday, today, blockers |
 | `setup` | [SKILL.md](./skills/setup/SKILL.md) | none | Interviews the user, then writes `.t2pr.json`, three `.gitignore` entries and `.claude/settings.local.json` through `scripts/setup.js` |
 | `doctor` | [SKILL.md](./skills/doctor/SKILL.md) | none | Read-only report on whether `start` is ready, through `scripts/doctor.js` |
-| `start` | [SKILL.md](./skills/start/SKILL.md) | `<JIRA-KEY>` | Reproduces and fixes a Jira bug, then opens a draft PR |
+| `start` | [SKILL.md](./skills/start/SKILL.md) | `<JIRA-KEY>` | Reproduces and fixes a Jira bug or, where enabled, plans and builds a feature ticket in up to four approved parts ([feature.md](./skills/start/feature.md)), asks the user its open questions, then opens a draft PR. A rerun continues a stopped ticket |
 | `system-design` | [SKILL.md](./skills/system-design/SKILL.md) | No `argument-hint` | Requirements, high-level design, deep dive, scale, trade-offs |
 | `tech-debt` | [SKILL.md](./skills/tech-debt/SKILL.md) | No `argument-hint` | Categorizes and ranks technical debt |
 | `testing-strategy` | [SKILL.md](./skills/testing-strategy/SKILL.md) | No `argument-hint` | Produces test plans and identifies coverage gaps |
@@ -54,7 +59,7 @@ Inputs come from the `argument-hint` field in each skill's front matter.
 - `tech-debt` ranks items by `(Impact + Risk) x (6 - Effort)`, each scored 1 to 5 [`skills/tech-debt/SKILL.md:Prioritization Framework`].
 
 ## Global Side Effects
-Except for `start`, these actions apply only when the matching tool is connected; `start` uses no connector and acts through its scripts, `git` and `gh`. The cited sections do not say to ask the user before reading or writing, and `start` says to ask nothing.
+Except for `start`, these actions apply only when the matching tool is connected; `start` uses no connector and acts through its scripts, `git` and `gh`. The cited sections do not say to ask the user before reading or writing. `start` asks before it posts to Jira, approves a split, continues, starts over or discards work.
 
 | Skill | Reads from external tools | Writes to external tools | Source |
 |---|---|---|---|
@@ -66,7 +71,7 @@ Except for `start`, these actions apply only when the matching tool is connected
 | `standup` | Commits, PRs, ticket changes, sprint items, chat discussions | None listed | [`skills/standup/SKILL.md:If Connectors Available`] |
 | `setup` | Git remote, branch and email; the local config and settings files | Writes `.gitignore`, `.t2pr.json` and `.claude/settings.local.json` in the target repository; never writes a real token | [`skills/setup/SKILL.md`, `scripts/setup.js`] |
 | `doctor` | Local files and git; two requests to Atlassian (tenant lookup, one authenticated call) and, on a GitHub project, one `gh` call | Writes nothing | [`skills/doctor/SKILL.md`, `scripts/doctor.js`] |
-| `start` | One Jira Cloud ticket (no comments), the git remote and, on GitHub, existing PRs | Pushes a new branch `t2pr/<KEY>` and opens a draft PR or merge request; writes nothing to Jira | [`skills/start/SKILL.md`, `scripts/jira-fetch.js`, `scripts/publish.js`] |
+| `start` | One Jira Cloud ticket (no comments), the git remote and, on GitHub, existing PRs | Pushes a new branch `t2pr/<KEY>` with one commit per part and opens a draft PR or merge request; posts question comments on bug and feature tickets after the user approves them, through `jira-questions.js` | [`skills/start/SKILL.md`, `skills/start/feature.md`, `scripts/jira-fetch.js`, `scripts/jira-questions.js`, `scripts/publish.js`, `scripts/run-state.js`, `scripts/discard-work.js`] |
 
 The other skills list no external reads or writes.
 

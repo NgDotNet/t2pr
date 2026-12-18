@@ -5,7 +5,8 @@
  * Spec: docs/designs/t2pr-start.md, "scripts/preflight.js". The checks are in
  * lib/checks.js (GATING), shared with doctor.js.
  *
- * Exit 0: every check passed; a summary of the settings is on stdout.
+ * Exit 0: every check passed; a summary of the settings is on stdout, with
+ * featureTitleTemplate only when featureTypes is set.
  * Exit 2: every failure found is listed on stderr, followed by the checks that
  * could not run because an earlier one failed.
  * The Jira email and token are reported only as "set", "missing" or
@@ -52,6 +53,7 @@ function run(argv, deps) {
       `setupCommand: ${config.setupCommand === null ? '(none)' : printable(config.setupCommand)}`,
       `testCommand: ${printable(config.testCommand)}`,
       `titleTemplate: ${config.titleTemplate}`,
+      ...(config.featureTypes.length > 0 ? [`featureTitleTemplate: ${config.featureTitleTemplate}`] : []),
       ...credentials,
     ];
   } else {

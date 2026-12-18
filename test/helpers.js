@@ -42,18 +42,33 @@
  *     Answers `repo view`, `pr list --head` and `pr create`.
  *     Extras: calls (argument lists), created (argument lists of `pr create`)
  *
- *   fakeJira(options) -> request(url, { headers, timeoutMs })
+ *   fakeJira(options) -> request(url, { method, headers, body, timeoutMs })
  *     options: site, cloudId, email, token (defaults match validConfig and ENV)
  *              issues   { 'APP-12': { type, summary, description, environment,
  *                                     customfield_1: ... } }
  *              tenant   replaces the tenant_info answer
  *              issue    replaces the issue answer
+ *              comment  replaces the answer to a new comment; by default 201
+ *                       { id: '10001' } when the Authorization header matches,
+ *                       else 401
  *              search   replaces the answer to the live check (doctor); by
  *                       default 200 { issues: [] } when the Authorization
  *                       header matches, else 401
  *     A replacement is a response { status, headers, body }, an Error to reject
  *     with, or a function (url, options) returning either.
- *     Extras: calls -> [{ url, headers, timeoutMs }]
+ *     Extras: calls -> [{ url, method, headers, body, timeoutMs }]; method is
+ *     'GET' when the caller gave none
+ *
+ *   writeRecord(repo, key, options) -> record
+ *     Writes a valid .t2pr/runs/<key>/run.json for the commits on the branch
+ *     t2pr/<key> after origin's default branch. Each commit finishes one part.
+ *     options: parts     number of parts (default: the number of commits, at
+ *                        least 1); parts without a commit are unfinished
+ *              kind      'bug' or 'feature' (default: 'bug' for one part)
+ *              runId     default 'run-1'
+ *              base      default: the parent of the first commit, or the
+ *                        branch head when there is none
+ *              ...       any other field replaces the record's own
  *
  *   jsonResponse(status, value, headers?) -> response
  *   timeoutError() -> Error with code 'ETIMEDOUT'
@@ -273,6 +288,49 @@ function fakeDeps(options = {}) {
   };
 }
 
+function writeRecord(repo, key = 'APP-12', options = {}) {
+  const { parts: count, kind, runId = 'run-1', base, ...rest } = options;
+  const branch = `refs/heads/t2pr/${key}`;
+  const commits = mustGit(['rev-list', '--reverse', '--parents', `refs/remotes/origin/${repo.branch}..${branch}`], repo.dir)
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => line.trim().split(' '));
+  const subject = (id) => mustGit(['show', '-s', '--format=%s', id], repo.dir).replace(/\r?\n$/, '');
+  const total = count || Math.max(1, commits.length);
+  const parts = Array.from({ length: total }, (_, index) => {
+    const commit = commits[index];
+    return {
+      name: `Part ${index + 1}`,
+      criteria: total === 1 && kind !== 'feature' ? [] : [`Criterion ${index + 1}`],
+      files: total === 1 && kind !== 'feature' ? [] : [`src/part${index + 1}.js`],
+      newTestFiles: [],
+      noFailingTestReason: null,
+      commit: commit ? commit[0] : null,
+      subject: commit ? subject(commit[0]) : null,
+      attempts: [],
+    };
+  });
+  const record = {
+    version: 1,
+    key,
+    kind: kind || (total === 1 ? 'bug' : 'feature'),
+    runId,
+    ticketHash: 'hash-1',
+    base: base || (commits.length > 0 ? commits[0][1] : mustGit(['rev-parse', branch], repo.dir).trim()),
+    lastActivity: '2026-12-18T00:00:00.000Z',
+    stopNote: null,
+    startOverOnly: false,
+    baseline: [],
+    published: false,
+    parts,
+    ...rest,
+  };
+  const file = path.join(repo.dir, '.t2pr', 'runs', key, 'run.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  return record;
+}
+
 function jsonResponse(status, value, headers = {}) {
   return {
     status,
@@ -302,8 +360,8 @@ function fakeJira(options = {}) {
   };
 
   const request = async (url, requestOptions = {}) => {
-    const { headers = {}, timeoutMs } = requestOptions;
-    request.calls.push({ url: String(url), headers: { ...headers }, timeoutMs });
+    const { method = 'GET', headers = {}, body, timeoutMs } = requestOptions;
+    request.calls.push({ url: String(url), method, headers: { ...headers }, body, timeoutMs });
     const parsed = new URL(url);
 
     if (parsed.href === `https://${site}/_edge/tenant_info`) {
@@ -320,6 +378,18 @@ function fakeJira(options = {}) {
     }
 
     const prefix = `/ex/jira/${cloudId}/rest/api/2/issue/`;
+    // Before the issue route, which matches by prefix.
+    if (parsed.origin === 'https://api.atlassian.com' && parsed.pathname.startsWith(prefix) && parsed.pathname.endsWith('/comment')) {
+      if (requestOptions.method !== 'POST') return jsonResponse(405, { errorMessages: ['fake Jira: only POST'] });
+      if (options.comment) return replaced(options.comment, url, requestOptions);
+      const sent = Object.entries(headers).find(([name]) => name.toLowerCase() === 'authorization');
+      if (!sent || sent[1] !== authorization) {
+        return jsonResponse(401, { errorMessages: ['Client must be authenticated'] });
+      }
+      const key = decodeURIComponent(parsed.pathname.slice(prefix.length, -'/comment'.length));
+      if (!Object.prototype.hasOwnProperty.call(issues, key)) return jsonResponse(404, { errorMessages: ['Issue does not exist'] });
+      return jsonResponse(201, { id: '10001' });
+    }
     if (parsed.origin === 'https://api.atlassian.com' && parsed.pathname.startsWith(prefix)) {
       if (options.issue) return replaced(options.issue, url, requestOptions);
       const sent = Object.entries(headers).find(([name]) => name.toLowerCase() === 'authorization');
@@ -360,6 +430,7 @@ module.exports = {
   fakeGh,
   fakeDeps,
   fakeJira,
+  writeRecord,
   jsonResponse,
   timeoutError,
 };

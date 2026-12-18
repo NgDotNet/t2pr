@@ -65,6 +65,10 @@ test('a minimal config gets the defaults', () => {
   assert.deepStrictEqual(result.extraProtectedPaths, []);
   assert.strictEqual(result.titleTemplate, 'fix: {summary} [{key}]');
   assert.strictEqual(result.prBody, 'empty');
+  assert.deepStrictEqual(result.featureTypes, []);
+  assert.strictEqual(result.criteriaField, null);
+  assert.strictEqual(result.featureTitleTemplate, 'feat: {summary} [{key}]');
+  assert.deepStrictEqual(result.translationPaths, []);
 });
 
 test('optional fields are kept', () => {
@@ -72,7 +76,11 @@ test('optional fields are kept', () => {
     setupCommand: 'dotnet restore',
     bugTypes: ['Defect'],
     stepsField: 'customfield_10042',
+    featureTypes: ['Story', 'New Feature'],
+    criteriaField: 'customfield_10050',
+    featureTitleTemplate: 'feature {key}: {summary}',
     extraProtectedPaths: ['infra/**'],
+    translationPaths: ['src/strings/*.ts', 'res\\text/'],
     titleTemplate: '[{key}] {summary}',
     prBody: 'full',
     gitHost: 'gitlab',
@@ -106,6 +114,9 @@ test('each field is validated', () => {
     setupCommand: ['', null, 3],
     bugTypes: ['Bug', [], [''], [1], null],
     stepsField: ['', 'steps', 'customfield_', 'customfield_1,comment', null],
+    featureTypes: ['Story', [], [''], [1], null],
+    criteriaField: ['', 'criteria', 'customfield_', 'customfield_1,comment', ['customfield_1'], null],
+    featureTitleTemplate: ['', '{summary}', '{key}', '-x {summary} {key}', '{summary} {key} $', '{summary} {key}\n', 5, null],
     extraProtectedPaths: ['infra/**', [''], [1], null],
     titleTemplate: [
       '', '{summary}', '{key}', '{summary} {key} {x}', '{summary} {key} }', '-x {summary} {key}',
@@ -144,6 +155,29 @@ test('bug types are compared ignoring letter case', () => {
   assert.ok(config.isBugType('PRODUCTION DEFECT', settings));
   assert.ok(!config.isBugType('Story', settings));
   assert.ok(!config.isBugType(undefined, settings));
+});
+
+test('a type may not be both a bug and a feature', () => {
+  const overlap = (extra, name) => {
+    const error = throwsCode(() => config.validateConfig(validConfig(extra)), 'config-invalid');
+    assert.deepStrictEqual(error.failures, [`featureTypes and bugTypes both contain "${name}"`]);
+  };
+  overlap({ featureTypes: ['Story', 'bug'] }, 'bug');
+  overlap({ bugTypes: ['Defect', 'STORY'], featureTypes: ['Story'] }, 'Story');
+  config.validateConfig(validConfig({ bugTypes: ['Defect'], featureTypes: ['Bug'] }));
+  // Only compared when both fields are valid.
+  const error = throwsCode(() => config.validateConfig(validConfig({ bugTypes: [], featureTypes: ['Bug'] })), 'config-invalid');
+  assert.strictEqual(error.failures.length, 1);
+});
+
+test('ticketKind tells bugs from features, ignoring letter case', () => {
+  const on = config.validateConfig(validConfig({ featureTypes: ['Story'] }));
+  assert.strictEqual(config.ticketKind('BUG', on), 'bug');
+  assert.strictEqual(config.ticketKind('story', on), 'feature');
+  for (const other of ['Task', '', undefined, 3]) assert.strictEqual(config.ticketKind(other, on), null);
+  const off = config.validateConfig(validConfig());
+  assert.strictEqual(config.ticketKind('Bug', off), 'bug');
+  assert.strictEqual(config.ticketKind('Story', off), null);
 });
 
 // ---------------------------------------------------------------- loading
@@ -372,6 +406,27 @@ test('request returns the response and sends the headers', async (t) => {
   assert.strictEqual(result.body, 'GET /a?b=1 Basic x é');
 });
 
+test('request sends a body as UTF-8 with its length in bytes', async (t) => {
+  const seen = [];
+  const base = await localServer(t, (req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      seen.push({ method: req.method, length: req.headers['content-length'], type: req.headers['content-type'], body: Buffer.concat(chunks).toString('utf8') });
+      res.end('{}');
+    });
+  });
+  const body = '{"body":"Größe \u2013 \u{1F600}?"}';
+  const headers = { 'Content-Type': 'application/json' };
+  const { request } = config.realDeps();
+  await request(`${base}/a`, { method: 'POST', headers, body, timeoutMs: 5000 });
+  await request(`${base}/a`, { timeoutMs: 5000 });
+  assert.deepStrictEqual(seen[0], { method: 'POST', length: String(Buffer.byteLength(body)), type: 'application/json', body });
+  assert.strictEqual(seen[1].method, 'GET');
+  assert.strictEqual(seen[1].length, undefined);
+  assert.deepStrictEqual(headers, { 'Content-Type': 'application/json' });
+});
+
 test('request does not follow a redirect', async (t) => {
   let count = 0;
   const base = await localServer(t, (req, res) => {
@@ -492,4 +547,50 @@ test('redact hides a whole password, also one that contains "@"', () => {
     ['ssh://git@git.example.com:22/app.git', 'ssh://git@git.example.com:22/app.git'],
   ];
   for (const [text, expected] of cases) assert.strictEqual(config.redact(text), expected);
+});
+
+test('translationPaths refuses patterns that match every file', () => {
+  for (const bad of [['**'], ['*'], ['./**'], ['**\\**'], ['/'], ['.'], ['*/**/*'], [''], 'x', [5]]) {
+    throwsCode(() => config.validateConfig(validConfig({ translationPaths: bad })), 'config-invalid', /translationPaths must be/);
+  }
+  // Too wide, but not refused.
+  assert.deepStrictEqual(config.validateConfig(validConfig({ translationPaths: ['*.*'] })).translationPaths, ['*.*']);
+});
+
+test('countFiles leaves out translations and new test files', () => {
+  const files = [
+    'src/app.js', 'src/i18n/index.ts', 'src/i18n/en.json', 'lib/l10n/app_en.arb', 'Strings.resx',
+    'res/values-ar/strings.xml', 'res/values/colors.xml', 'en.lproj/Main.strings', 'test/a.test.js', './src/app.js',
+  ];
+  const result = config.countFiles({ files, newTestFiles: ['test/a.test.js', 'test/locales/en.json'] });
+  assert.deepStrictEqual(result.translations, [
+    'src/i18n/en.json', 'lib/l10n/app_en.arb', 'Strings.resx', 'res/values-ar/strings.xml', 'en.lproj/Main.strings',
+    'test/locales/en.json',
+  ]);
+  assert.deepStrictEqual(result.countedFiles, ['src/app.js', 'src/i18n/index.ts', 'res/values/colors.xml']);
+  const own = config.countFiles({ files: ['src/strings/en.ts', 'src/app.ts'] }, ['src/strings/*.ts']);
+  assert.deepStrictEqual(own, { countedFiles: ['src/app.ts'], translations: ['src/strings/en.ts'] });
+});
+
+test('the translation patterns leave the protected paths unchanged', () => {
+  assert.ok(config.isProtectedPath('web/package.json'));
+  assert.ok(!config.isProtectedPath('web/locales/en.json'));
+  assert.ok(Object.isFrozen(config.TRANSLATION_PATHS));
+});
+
+test('runFile and worktreePath are in the main checkout, also from a worktree', (t) => {
+  const repo = createRepo();
+  t.after(repo.cleanup);
+  repo.git('worktree', 'add', '-q', '-b', 't2pr/APP-1', '.t2pr/worktrees/APP-1');
+  const deps = fakeDeps({ cwd: path.join(repo.dir, '.t2pr', 'worktrees', 'APP-1') });
+  assert.strictEqual(path.resolve(config.runFile(deps, 'APP-1', 'run.json')), path.join(repo.dir, '.t2pr', 'runs', 'APP-1', 'run.json'));
+  assert.strictEqual(path.resolve(config.worktreePath(deps, 'APP-1')), path.join(repo.dir, '.t2pr', 'worktrees', 'APP-1'));
+});
+
+test('runGit adds --no-replace-objects only when asked, and runs in cwd', () => {
+  const calls = [];
+  const deps = { cwd: 'here', exec: (file, args, options) => calls.push([args, options.cwd]) && { code: 0 } };
+  config.runGit(deps, ['status']);
+  config.runGit(deps, ['log'], { cwd: 'there', noReplace: true });
+  assert.deepStrictEqual(calls, [[['status'], 'here'], [['--no-replace-objects', 'log'], 'there']]);
 });

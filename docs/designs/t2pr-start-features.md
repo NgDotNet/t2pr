@@ -4,6 +4,8 @@
 *   **Status:** Draft
 *   **Date:** 2026-12-17
 
+> **Changed by [t2pr-start-interactive.md](t2pr-start-interactive.md).** Where the two disagree, that design applies. In particular: questions are asked in the session first, and posted to Jira only for what the user cannot answer, after the user approves the exact comment; bug runs can post questions too; questions come before the size check in planning; translation files are not counted; a plan that is too large can be split into up to four approved parts, built as one commit each and published together, so `publish.js` changes and the limit of 15 files keeps each part small, not the PR reviewable; plans, answers and progress are saved in the run folder `.t2pr/runs/<KEY>/` (`report.md`, `body.md`, `questions.json`, `questions-draft.json`, `answers.json`, `run.json`), and a rerun can continue a stopped ticket. Step numbers such as "step 2.4" and "F3" below refer to the skill as it was; the skill now names its steps.
+
 --------------------------------------------------------------------------------
 
 ## Overview
@@ -20,8 +22,8 @@ Four terms are used throughout:
 
 *   **Protected file**: a file that `publish.js` refuses to publish. These are CI files, build and install scripts, git hooks, dependency and project files, agent configuration, and secrets. `PROTECTED_PATHS` in `scripts/lib/config.js` holds the full list, and a project can add to it with `extraProtectedPaths`.
 *   **Ticket text**: the description and, if the project sets `criteriaField`, that field.
-*   **Run report**: `.t2pr/runs/<KEY>.md`. Every run ends by printing it and, where possible, saving it, whether the run succeeded or stopped.
-*   **Body file**: `.t2pr/runs/<KEY>-body.md`. It is written just before publishing, so a run that stops earlier has none.
+*   **Run report**: `.t2pr/runs/<KEY>/report.md`. Every run ends by printing it and, where possible, saving it, whether the run succeeded or stopped.
+*   **Body file**: `.t2pr/runs/<KEY>/body.md`. It is written before each commit.
 
 ## The Problem
 
@@ -45,7 +47,7 @@ The value of this design depends on an assumption that has not been checked: tha
 *   **Each testable criterion has before-and-after evidence.** The run writes a test that fails on its assertion before the feature is built, and passes after it. No script checks this, so the reviewer verifies it from the body file. A criterion whose test already passes before the feature is built is reported as already met.
 *   **Unverified criteria are listed.** A criterion that cannot be tested automatically is still built. The body file marks it "not verified, check by hand", with the reason and the steps to check it.
 *   **The body file holds the evidence.** It maps each criterion to its test, and lists the assumptions and any conflict between `Decisions` and the original text. PR reviewers do not see it by default, because `prBody` defaults to `"empty"`. The run report therefore asks the user to pass on any criteria that are not verified.
-*   **The run stops and says why** when the feature needs a protected file, a change to an existing test, or more than one reviewable PR. Planning looks for all three before any code is written, but the first two can also appear during the build.
+*   **The run stops and says why** when the feature needs a protected file, a change to an existing test, or more than one reviewable PR (since [t2pr-start-interactive.md](t2pr-start-interactive.md): more than four parts). Planning looks for all three before any code is written, but the first two can also appear during the build.
 *   **The bug steps do not change.** Bug runs need no new setting or step. They share the longer list of allowed scripts and, in a project that posts questions, the wider token.
 
 **How success is measured:** the share of feature PRs merged without major rework, with stopped runs counted by reason. The target is not set yet (see [Open Questions](#open-questions)).
@@ -66,6 +68,8 @@ The value of this design depends on an assumption that has not been checked: tha
 ## Conditions before building
 
 The design is written before these checks are done. No code is written until all four pass. If one fails, the sections it names are revised first.
+
+**Status on 2026-12-18:** the author chose to build first and do the checks before release. The first three have not been done. The fourth passed on Windows, in default, accept-edits and auto mode, with a throwaway plugin loaded through `--plugin-dir` in headless sessions (Claude Code 2.1.351): `feature.md` was read and the script ran without approval, and without the `Read` rule the read was refused in default and accept-edits mode. One exception: a path that contains `$`, such as `src/$id.js`, needs approval in default and accept-edits mode, even in single quotes. A failed check still means revising the sections it names, and then the code.
 
 | Check | Passes when | If it fails, revise |
 |---|---|---|
@@ -217,9 +221,9 @@ Planning finishes before the run stops, so one run report lists everything peopl
 
 ### Asking questions
 
-The model writes the questions as a JSON list of strings to `.t2pr/runs/<KEY>-questions-draft.json`, then runs `jira-questions.js --key <KEY> --questions-file <path>`. The script, not the model, applies the limits below.
+The model writes the questions as a JSON list of strings to `.t2pr/runs/<KEY>/questions-draft.json`, then runs `jira-questions.js --key <KEY> --questions-file <path>`. The script, not the model, applies the limits below.
 
-1.  It loads the settings, checks `origin` and the key, and reads the issue again for its type, description and criteria. It refuses a ticket that is not a feature. This also covers bug runs, where the script is allowed but must never post.
+1.  It loads the settings, checks `origin` and the key, and reads the issue again for its type, description and criteria. It refuses a ticket that is not a feature. (Since [t2pr-start-interactive.md](t2pr-start-interactive.md), it accepts bugs too.)
 2.  It refuses to post when:
     *   two rounds were already posted
     *   the outcome of an earlier post is unknown
@@ -245,7 +249,7 @@ The comment appears under the name of the person running the command, and everyo
 
 ### Saved state
 
-`.t2pr/runs/<KEY>-questions.json` holds only the questions and what happened to them. Findings and plans are not saved: each run plans again from the ticket and the current code.
+`.t2pr/runs/<KEY>/questions.json` holds only the questions and what happened to them. Since [t2pr-start-interactive.md](t2pr-start-interactive.md), answers given in the session and the approved split and progress are saved too, in `answers.json` and `run.json`.
 
 ```text
 { "rounds": [ {
@@ -400,7 +404,7 @@ These add to the shared definitions in [t2pr-start.md](t2pr-start.md). Paths bel
 
 *   **Runtime**: Node.js 18 or later, standard library only. Each script exports `run(argv, deps)`, which returns the exit code, and has the same command-line block as the existing scripts.
 *   **`KEY`, `ROOT` and `WT`**: as in `skills/start/SKILL.md`. `KEY` is the issue key in upper case. `ROOT` is the main checkout where the user ran the command. `WT` is the run's worktree, `ROOT/.t2pr/worktrees/KEY`.
-*   **Files in `ROOT/.t2pr/runs/`**: `KEY-questions-draft.json` is written by the model. `KEY-questions.json` is the state file. `jira-questions.js` is the only script that writes it, and a user changes it only as described under [Saved state](#saved-state).
+*   **Files in `ROOT/.t2pr/runs/KEY/`**: `questions-draft.json` is written by the model. `questions.json` is the state file. `jira-questions.js` is the only script that writes it, and a user changes it only as described under [Saved state](#saved-state).
 *   **Counted round**: a round whose state is `posted`, `unknown` or `posting`. A `refused` round is not counted.
 *   **Header comments**: every changed script updates its header comment, including its exit codes and output.
 
@@ -471,7 +475,7 @@ These add to the shared definitions in [t2pr-start.md](t2pr-start.md). Paths bel
 #### 4. `scripts/jira-fetch.js` (modify)
 
 *   **Why**: accept features and tell the run what was already asked.
-*   **Type**: use `ticketKind`. With no `featureTypes`, the exit 5 message stays exactly as it is. Otherwise it is `<KEY> has type "<type>", which is neither a bug nor a feature: not supported`.
+*   **Type**: use `ticketKind`. With no `featureTypes`, the exit 5 message is `<KEY> has type "<type>", which is not a bug. If it is a feature, add its type to featureTypes in .t2pr.json and run again`. Otherwise it is `<KEY> has type "<type>", which is neither a bug nor a feature: not supported`.
 *   **Request**: add `criteriaField` to the requested fields when it is set. It is read only for a feature.
 *   **Output**: add `kind` for every ticket. For a feature, also add:
     *   `criteria`: a text field, handled like `steps`, and named in `truncated` when cut
@@ -527,7 +531,7 @@ These add to the shared definitions in [t2pr-start.md](t2pr-start.md). Paths bel
 #### 8. `scripts/setup.js` (modify)
 
 *   **Why**: a replace would otherwise drop the new settings.
-*   **Changes**: add `featureTypes`, `criteriaField` and `featureTitleTemplate` to `OPTIONAL_KEPT` and to the "Optional fields" line of the summary. The interview does not ask for them. Use `writeAtomic` from `scripts/lib/config.js` instead of the private copy.
+*   **Changes**: add `featureTypes`, `criteriaField` and `featureTitleTemplate` to `OPTIONAL_KEPT` and to the "Optional fields" line of the summary. The interview asks for `featureTypes` and `criteriaField`, but not `featureTitleTemplate`. An absent answer keeps the existing value; `[]` or `""` removes it. Use `writeAtomic` from `scripts/lib/config.js` instead of the private copy.
 
 #### 9. `skills/start/SKILL.md` (modify)
 
@@ -537,7 +541,7 @@ These add to the shared definitions in [t2pr-start.md](t2pr-start.md). Paths bel
     *   `Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/check-paths.js" *)`
     *   `Read(${CLAUDE_PLUGIN_ROOT}/skills/start/feature.md)`
 *   **Opening line**: "Take one Jira bug, or a feature ticket where the project allows it, to a draft pull request".
-*   **Step 2.2**: the text for exit 5 becomes "5 not a bug or an enabled feature type (say the type is not supported yet)". After exit 6, add "7 the saved questions cannot be read (name the file and the problem)".
+*   **Step 2.2**: the text for exit 5 becomes "5 not a bug or an enabled feature type (show the message; do not edit `.t2pr.json` yourself)". After exit 6, add "7 the saved questions cannot be read (name the file and the problem)".
 *   **After step 2.3**: "If `kind` is `feature`, read `${CLAUDE_PLUGIN_ROOT}/skills/start/feature.md` and follow it instead of step 2.4 and steps 3 to 5. In that file, `PLUGIN` is `${CLAUDE_PLUGIN_ROOT}`. If it cannot be read, stop. If `kind` is `bug`, never run `jira-questions.js`."
 *   All other text stays as it is, so the bug steps do not change.
 
@@ -626,9 +630,9 @@ These add to the shared definitions in [t2pr-start.md](t2pr-start.md). Paths bel
 *   **`README.md` (modify)**: the `start` row and its example mention feature tickets, off by default. The heading "From a Jira bug to a draft PR" and the link to it stay.
 *   **`EGM.md` (modify)**: the `start` rows in the skill and side effect tables. "Writes nothing to Jira" becomes "posts question comments for feature tickets, through `jira-questions.js`". Add an invariant: `jira-questions.js` is the only script that writes to Jira.
 *   **`CONNECTORS.md`**: no change. It already says that `start` calls Jira directly.
-*   **`.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` (modify)**: descriptions say "a Jira bug or feature ticket". The version stays `0.1.0`.
+*   **`.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` (modify)**: descriptions say "a Jira bug or feature ticket". The version becomes `0.2.0`.
 
-`scripts/publish.js`, `scripts/guard.js`, `scripts/doctor.js`, `scripts/lib/checks.js`, `skills/setup/SKILL.md`, `skills/doctor/SKILL.md`, `.mcp.json` and `.github/workflows/test.yml` are not changed. CI picks up the new tests through `node --test`. `/t2pr:doctor` does not check whether the token may comment. No read-only way to check this has been verified.
+`scripts/publish.js`, `scripts/guard.js`, `scripts/doctor.js`, `scripts/lib/checks.js`, `skills/setup/SKILL.md`, `skills/doctor/SKILL.md`, `.mcp.json` and `.github/workflows/test.yml` are not changed by this design ([t2pr-start-interactive.md](t2pr-start-interactive.md) later changes `publish.js` and `checks.js`). CI picks up the new tests through `node --test`. `/t2pr:doctor` does not check whether the token may comment. No read-only way to check this has been verified.
 
 ### Order of work
 
@@ -647,7 +651,7 @@ Steps 2 to 4 are released together. Until file 9 sends features to `feature.md`,
 *   **Plugin check**: `claude plugin validate .claude-plugin/plugin.json`.
 *   **Bug steps unchanged**: the diff of `skills/start/SKILL.md` contains only the edits listed under file 9, and one full bug run passes on GitHub and one on GitLab.
 *   **Manual checks for features**, on a throwaway repository and test Jira project, once on GitHub and once on GitLab:
-    *   Without `featureTypes`, a story stops with the same message as before.
+    *   Without `featureTypes`, a story stops with a message that names `featureTypes`.
     *   A clear story ends in a draft PR, and nothing is posted to Jira.
     *   An unclear story gets one comment and leaves no worktree. After the answers are added, a rerun ends in a draft PR.
     *   A rerun with one answer missing posts nothing and names the question.

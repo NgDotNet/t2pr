@@ -66,6 +66,22 @@ test('success prints the settings the skill needs', (t) => {
   assertNoSecrets(deps);
 });
 
+test('featureTypes adds the feature title template', (t) => {
+  const { repo, deps } = setup(t, { config: { featureTypes: ['Story'] } });
+
+  assert.equal(run(['APP-12'], deps), 0, deps.err());
+  assert.match(
+    deps.out(),
+    /\ntitleTemplate: fix: \{summary\} \[\{key\}\]\nfeatureTitleTemplate: feat: \{summary\} \[\{key\}\]\nT2PR_JIRA_EMAIL/,
+  );
+
+  // Without featureTypes the output is unchanged, also with a template set.
+  repo.write('.t2pr.json', JSON.stringify({ ...repo.config, featureTypes: undefined, featureTitleTemplate: '{key} {summary}' }));
+  const off = fakeDeps({ cwd: repo.dir, gh: fakeGh() });
+  assert.equal(run(['APP-12'], off), 0, off.err());
+  assert.doesNotMatch(off.out(), /featureTitleTemplate/);
+});
+
 test('a multi-line command stays on one line', (t) => {
   const { deps } = setup(t, { config: { testCommand: 'make\nmake test' } });
 

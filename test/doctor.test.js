@@ -147,6 +147,12 @@ test('allow rules, push rule and leftover worktrees are warnings', async (t) => 
   assert.match(lineOf(deps, 'allow-rules'), /^\[warn\].*testCommand: no exact allow rule in /);
   assert.match(lineOf(deps, 'push-rule'), /^\[warn\]/);
   assert.match(lineOf(deps, 'worktrees'), /^\[warn\].*t2pr\/APP-1/);
+  assert.match(
+    fixOf(deps, 'worktrees'),
+    /continue each with \/t2pr:start <KEY> in a new session; to discard one, run git worktree remove --force <path> and git branch -D <branch>, which delete its unpushed commits$/,
+  );
+  const probes = deps.calls.filter((call) => call.args[0] === 'check-ignore').map((call) => call.args.at(-1));
+  assert.ok(probes.includes('.t2pr/runs/KEY/report.md'), probes.join(', '));
 });
 
 const fixOf = (deps, id) => {
